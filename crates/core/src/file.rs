@@ -1,0 +1,107 @@
+//! Project folder IO: versioned project.json, migrations, atomic saves.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::model::{Project, SCHEMA_VERSION};
+
+pub const PROJECT_FILE: &str = "project.json";
+pub const AUTOSAVE_FILE: &str = "project.autosave.json";
+/// Disposable caches live here; safe to delete at any time.
+pub const CACHE_DIR: &str = ".cache";
+
+#[derive(Debug, thiserror::Error)]
+pub enum FileError {
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("{path}: invalid JSON: {source}")]
+    Json { path: PathBuf, source: serde_json::Error },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+fn io(path: &Path) -> impl FnOnce(std::io::Error) -> FileError + '_ {
+    move |source| FileError::Io { path: path.to_path_buf(), source }
+}
+
+pub fn to_json(project: &Project) -> String {
+    let mut s = serde_json::to_string_pretty(project).expect("project serializes");
+    s.push('\n');
+    s
+}
+
+pub fn from_json(text: &str, path: &Path) -> Result<Project, FileError> {
+    let mut raw: serde_json::Value =
+        serde_json::from_str(text).map_err(|source| FileError::Json { path: path.to_path_buf(), source })?;
+    migrate(&mut raw)?;
+    serde_json::from_value(raw).map_err(|source| FileError::Json { path: path.to_path_buf(), source })
+}
+
+/// Upgrades raw project JSON to `SCHEMA_VERSION`, one step at a time.
+pub fn migrate(raw: &mut serde_json::Value) -> Result<(), FileError> {
+    let version = raw.get("schema").and_then(|v| v.as_u64()).ok_or_else(|| {
+        FileError::Invalid("project.json has no \"schema\" version number; is this a Kompy project?".into())
+    })? as u32;
+    if version > SCHEMA_VERSION {
+        return Err(FileError::Invalid(format!(
+            "project.json uses schema {version}, but this build reads up to {SCHEMA_VERSION}; update Kompy"
+        )));
+    }
+    // Each step: `if version < N { migrate_to_N(raw); }`. None yet: schema 1
+    // is the first released format.
+    raw["schema"] = SCHEMA_VERSION.into();
+    Ok(())
+}
+
+pub fn load(dir: &Path) -> Result<Project, FileError> {
+    let path = dir.join(PROJECT_FILE);
+    let text = fs::read_to_string(&path).map_err(io(&path))?;
+    from_json(&text, &path)
+}
+
+/// Returns the autosave if it is newer than project.json.
+pub fn newer_autosave(dir: &Path) -> Option<PathBuf> {
+    let auto = dir.join(AUTOSAVE_FILE);
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (modified(&auto), modified(&dir.join(PROJECT_FILE))) {
+        (Some(a), Some(p)) if a > p => Some(auto),
+        (Some(_), None) => Some(auto),
+        _ => None,
+    }
+}
+
+pub fn save(dir: &Path, project: &Project) -> Result<(), FileError> {
+    fs::create_dir_all(dir).map_err(io(dir))?;
+    write_atomic(&dir.join(PROJECT_FILE), to_json(project).as_bytes())?;
+    let auto = dir.join(AUTOSAVE_FILE);
+    if auto.exists() {
+        fs::remove_file(&auto).map_err(io(&auto))?;
+    }
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        write_atomic(&ignore, format!("{CACHE_DIR}/\n{AUTOSAVE_FILE}\n").as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn autosave(dir: &Path, project: &Project) -> Result<(), FileError> {
+    write_atomic(&dir.join(AUTOSAVE_FILE), to_json(project).as_bytes())
+}
+
+/// Writes to a temp file in the same folder, fsyncs, renames over the target
+/// and fsyncs the folder, so a crash leaves either the old or the new file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
+    {
+        let mut f = File::create(&tmp).map_err(io(&tmp))?;
+        f.write_all(bytes).map_err(io(&tmp))?;
+        f.sync_all().map_err(io(&tmp))?;
+    }
+    fs::rename(&tmp, path).map_err(io(path))?;
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}

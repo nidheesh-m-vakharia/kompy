@@ -1,0 +1,528 @@
+//! Graph evaluation on the GPU.
+//!
+//! Pull-based: rendering a node renders its inputs first. Each node's result
+//! is keyed by a signature (kind, params resolved at the frame, input
+//! signatures, size, precision), so after an edit only the changed node and
+//! its downstream re-render; everything else is a cache hit.
+
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, anyhow, bail};
+use kompy_core::{Catalog, Node, Precision, Project, Value};
+use kompy_media::Pixels;
+use wgpu::util::DeviceExt;
+
+use crate::Gpu;
+use crate::kinds::{Kind, Source, catalog_of, load_kinds};
+
+/// A GPU image: linear light, premultiplied alpha.
+pub struct Tex {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Tex {
+    fn bytes(&self) -> u64 {
+        let bpp = self.texture.format().block_copy_size(None).unwrap_or(8) as u64;
+        self.width as u64 * self.height as u64 * bpp
+    }
+}
+
+#[derive(Clone)]
+pub struct Rendered {
+    pub tex: Arc<Tex>,
+    pub signature: u64,
+}
+
+pub struct RenderRequest<'a> {
+    pub project: &'a Project,
+    /// Project folder, for resolving relative media paths.
+    pub dir: Option<&'a Path>,
+    pub node: &'a str,
+    pub frame: i64,
+    /// Resolution scale (1.0 = full project size). Lower while interacting.
+    pub scale: f32,
+}
+
+/// Counters for the last render, to check incremental behavior.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderStats {
+    pub nodes_rendered: usize,
+    pub cache_hits: usize,
+}
+
+struct CacheEntry {
+    tex: Arc<Tex>,
+    last_used: u64,
+}
+
+struct MediaEntry {
+    modified: Option<SystemTime>,
+    tex: Arc<Tex>,
+    linear: bool,
+}
+
+pub struct Renderer {
+    gpu: Gpu,
+    kinds: BTreeMap<String, Kind>,
+    catalog: Arc<Catalog>,
+    pipelines: HashMap<(String, Precision), (wgpu::BindGroupLayout, Vec<wgpu::ComputePipeline>)>,
+    sampler: wgpu::Sampler,
+    dummy: wgpu::TextureView,
+    cache: HashMap<u64, CacheEntry>,
+    cache_budget: u64,
+    pool: Vec<Tex>,
+    media: HashMap<PathBuf, MediaEntry>,
+    tick: u64,
+    pub stats: RenderStats,
+}
+
+impl Renderer {
+    pub fn new(gpu: Gpu) -> Result<Self> {
+        let kinds = load_kinds()?;
+        let catalog = Arc::new(catalog_of(&kinds));
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear clamp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let dummy = gpu
+            .device
+            .create_texture(&tex_desc(1, 1, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING))
+            .create_view(&Default::default());
+        Ok(Self {
+            gpu,
+            kinds,
+            catalog,
+            pipelines: HashMap::new(),
+            sampler,
+            dummy,
+            cache: HashMap::new(),
+            cache_budget: 1 << 30,
+            pool: Vec::new(),
+            media: HashMap::new(),
+            tick: 0,
+            stats: RenderStats::default(),
+        })
+    }
+
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    pub fn catalog(&self) -> &Arc<Catalog> {
+        &self.catalog
+    }
+
+    pub fn set_cache_budget(&mut self, bytes: u64) {
+        self.cache_budget = bytes;
+    }
+
+    pub fn cache_bytes(&self) -> u64 {
+        self.cache.values().map(|e| e.tex.bytes()).sum()
+    }
+
+    /// Output size in pixels for a project at a scale.
+    pub fn output_size(project: &Project, scale: f32) -> (u32, u32) {
+        let s = |v: u32| ((v as f32 * scale).round() as u32).max(1);
+        (s(project.settings.width), s(project.settings.height))
+    }
+
+    /// Renders a node at a frame and submits the GPU work.
+    pub fn render(&mut self, req: &RenderRequest) -> Result<Rendered> {
+        let node = req
+            .project
+            .find(req.node)
+            .ok_or_else(|| anyhow!("no node with id or name {:?}", req.node))?;
+        self.tick += 1;
+        self.stats = RenderStats::default();
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let mut visiting = Vec::new();
+        let out = self.eval(req, &node.id.clone(), &mut encoder, &mut visiting)?;
+        self.gpu.queue.submit([encoder.finish()]);
+        self.evict();
+        Ok(out)
+    }
+
+    fn eval(
+        &mut self,
+        req: &RenderRequest,
+        id: &str,
+        encoder: &mut wgpu::CommandEncoder,
+        visiting: &mut Vec<String>,
+    ) -> Result<Rendered> {
+        if visiting.iter().any(|v| v == id) {
+            bail!("graph has a cycle through {id}");
+        }
+        let node = req.project.nodes.get(id).ok_or_else(|| anyhow!("link to missing node {id}"))?;
+        let (w, h) = Self::output_size(req.project, req.scale);
+        let precision = req.project.settings.precision;
+
+        if !node.visible_at(req.frame) {
+            return self.transparent(w, h, precision, encoder);
+        }
+        let kind = self.kinds.get(&node.kind).ok_or_else(|| anyhow!("unknown node kind {:?}", node.kind))?;
+        if node.bypass {
+            // A bypassed node passes its first input through.
+            return match kind.spec.inputs.first().and_then(|p| node.inputs.get(&p.name)) {
+                Some(link) => {
+                    visiting.push(id.to_string());
+                    let r = self.eval(req, &link.node.clone(), encoder, visiting);
+                    visiting.pop();
+                    r
+                }
+                None => self.transparent(w, h, precision, encoder),
+            };
+        }
+
+        // Inputs first.
+        visiting.push(id.to_string());
+        let mut inputs: BTreeMap<String, Rendered> = BTreeMap::new();
+        let ports: Vec<String> = kind.spec.inputs.iter().map(|p| p.name.clone()).collect();
+        for port in ports {
+            let r = match node.inputs.get(&port) {
+                Some(link) => self.eval(req, &link.node.clone(), encoder, visiting)?,
+                None => self.transparent(w, h, precision, encoder)?,
+            };
+            inputs.insert(port, r);
+        }
+        visiting.pop();
+
+        let kind = &self.kinds[&node.kind];
+        let frame = req.frame as f64;
+        let values: BTreeMap<String, Value> =
+            kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, frame).unwrap_or(p.default.clone()))).collect();
+
+        let media = match kind.source {
+            Some(Source::Image) => Some(self.load_image(req.dir, node, &values)?),
+            None => None,
+        };
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        node.kind.hash(&mut hasher);
+        for (k, v) in &values {
+            k.hash(&mut hasher);
+            hash_value(v, &mut hasher);
+        }
+        for (k, r) in &inputs {
+            k.hash(&mut hasher);
+            r.signature.hash(&mut hasher);
+        }
+        (w, h, precision as u8).hash(&mut hasher);
+        if let Some((path, m)) = &media {
+            path.hash(&mut hasher);
+            self.media[path].modified.hash(&mut hasher);
+            m.linear.hash(&mut hasher);
+        }
+        let signature = hasher.finish();
+
+        if let Some(e) = self.cache.get_mut(&signature) {
+            e.last_used = self.tick;
+            self.stats.cache_hits += 1;
+            return Ok(Rendered { tex: e.tex.clone(), signature });
+        }
+
+        // Render the passes.
+        let kind_name = node.kind.clone();
+        self.ensure_pipelines(&kind_name, precision)?;
+        let kind = &self.kinds[&kind_name];
+        let extra: Vec<(&str, i32)> = match &media {
+            Some((_, m)) => vec![("media_is_linear", m.linear as i32)],
+            None => vec![],
+        };
+        let uniform = kind.pack([w as f32, h as f32], req.scale, frame as f32, &values, &extra);
+        let ubuf = self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&kind_name),
+            contents: &uniform,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let slots = kind.texture_slots();
+        let pass_count = kind.passes.len();
+        let pass_inputs: Vec<Vec<String>> = kind.passes.iter().map(|p| p.inputs.clone()).collect();
+
+        let mut pass_outputs: Vec<Tex> = Vec::new();
+        for pass in 0..pass_count {
+            let target = self.take_texture(w, h, precision);
+            let (layout, pipelines) = &self.pipelines[&(kind_name.clone(), precision)];
+            let views: Vec<&wgpu::TextureView> = slots
+                .iter()
+                .map(|slot| {
+                    if !pass_inputs[pass].contains(slot) {
+                        return &self.dummy;
+                    }
+                    if let Some(r) = inputs.get(slot) {
+                        return &r.tex.view;
+                    }
+                    if slot == "media" {
+                        return &media.as_ref().unwrap().1.tex.view;
+                    }
+                    let n: usize = slot.strip_prefix("pass").unwrap().parse().unwrap();
+                    &pass_outputs[n].view
+                })
+                .collect();
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ];
+            for (i, v) in views.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry { binding: 3 + i as u32, resource: wgpu::BindingResource::TextureView(v) });
+            }
+            let bind_group =
+                self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+            {
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(&kind_name), timestamp_writes: None });
+                cpass.set_pipeline(&pipelines[pass]);
+                cpass.set_bind_group(0, &bind_group, &[]);
+                cpass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            pass_outputs.push(target);
+        }
+        let result = pass_outputs.pop().unwrap();
+        // Intermediates go back to the pool. Later passes in this encoder
+        // may reuse them; GPU commands run in order, so that is safe.
+        self.pool.extend(pass_outputs);
+        let tex = Arc::new(result);
+        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: self.tick });
+        self.stats.nodes_rendered += 1;
+        Ok(Rendered { tex, signature })
+    }
+
+    fn transparent(&mut self, w: u32, h: u32, precision: Precision, encoder: &mut wgpu::CommandEncoder) -> Result<Rendered> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        ("transparent", w, h, precision as u8).hash(&mut hasher);
+        let signature = hasher.finish();
+        if let Some(e) = self.cache.get_mut(&signature) {
+            e.last_used = self.tick;
+            return Ok(Rendered { tex: e.tex.clone(), signature });
+        }
+        // A new (not pooled) texture: wgpu zero-initializes it.
+        let _ = encoder;
+        let tex = Arc::new(self.new_texture(w, h, precision));
+        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: self.tick });
+        Ok(Rendered { tex, signature })
+    }
+
+    fn take_texture(&mut self, w: u32, h: u32, precision: Precision) -> Tex {
+        let format = working_format(precision);
+        if let Some(i) = self.pool.iter().position(|t| t.width == w && t.height == h && t.texture.format() == format) {
+            return self.pool.swap_remove(i);
+        }
+        self.new_texture(w, h, precision)
+    }
+
+    fn new_texture(&self, w: u32, h: u32, precision: Precision) -> Tex {
+        let format = working_format(precision);
+        let texture = self.gpu.device.create_texture(&tex_desc(
+            w,
+            h,
+            format,
+            wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+        ));
+        let view = texture.create_view(&Default::default());
+        Tex { texture, view, width: w, height: h }
+    }
+
+    /// Drops least-recently-used results until the cache fits its budget.
+    /// Entries used by the current render are kept.
+    fn evict(&mut self) {
+        let mut total = self.cache_bytes();
+        if total <= self.cache_budget {
+            return;
+        }
+        let mut entries: Vec<(u64, u64, u64)> =
+            self.cache.iter().map(|(k, e)| (e.last_used, *k, e.tex.bytes())).collect();
+        entries.sort();
+        for (last_used, key, bytes) in entries {
+            if total <= self.cache_budget || last_used == self.tick {
+                break;
+            }
+            if let Some(e) = self.cache.remove(&key)
+                && let Ok(tex) = Arc::try_unwrap(e.tex)
+            {
+                if self.pool.len() < 8 {
+                    self.pool.push(tex);
+                }
+            }
+            total -= bytes;
+        }
+    }
+
+    fn ensure_pipelines(&mut self, kind_name: &str, precision: Precision) -> Result<()> {
+        let key = (kind_name.to_string(), precision);
+        if self.pipelines.contains_key(&key) {
+            return Ok(());
+        }
+        let kind = &self.kinds[kind_name];
+        if precision == Precision::F32 && !self.gpu.device.features().contains(wgpu::Features::FLOAT32_FILTERABLE) {
+            bail!("32-bit float precision needs a GPU with filterable float32 textures; use 16-bit");
+        }
+        let device = &self.gpu.device;
+        let mut entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: working_format(precision),
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        for i in 0..kind.texture_slots().len() {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 3 + i as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(kind_name), entries: &entries });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(kind_name),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let source = kind.wgsl(precision);
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(kind_name),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipelines = kind
+            .passes
+            .iter()
+            .map(|p| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(&p.entry),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some(&p.entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+            .collect();
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            bail!("shader for node kind {kind_name:?} failed to compile: {e}");
+        }
+        self.pipelines.insert(key, (layout, pipelines));
+        Ok(())
+    }
+
+    fn load_image(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>) -> Result<(PathBuf, MediaInfo)> {
+        let file = values.get("file").and_then(|v| v.as_str()).unwrap_or("");
+        if file.is_empty() {
+            bail!("image node {} ({}) has no file set", node.id, node.name);
+        }
+        let path = resolve_media(dir, file);
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let fresh = self.media.get(&path).is_some_and(|m| m.modified == modified);
+        if !fresh {
+            let (pixels, transfer) = kompy_media::still::read_image(&path)
+                .with_context(|| format!("image node {} ({})", node.id, node.name))?;
+            let tex = self.upload(&pixels);
+            self.media.insert(
+                path.clone(),
+                MediaEntry { modified, tex: Arc::new(tex), linear: transfer == kompy_media::Transfer::Linear },
+            );
+        }
+        let m = &self.media[&path];
+        Ok((path, MediaInfo { tex: m.tex.clone(), linear: m.linear }))
+    }
+
+    /// Uploads RGBA float pixels as an Rgba16Float texture.
+    pub fn upload(&self, pixels: &Pixels) -> Tex {
+        let halfs: Vec<u16> = pixels.data.iter().map(|v| half::f16::from_f32(*v).to_bits()).collect();
+        let bytes: Vec<u8> = halfs.iter().flat_map(|h| h.to_le_bytes()).collect();
+        let texture = self.gpu.device.create_texture_with_data(
+            &self.gpu.queue,
+            &tex_desc(pixels.width, pixels.height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &bytes,
+        );
+        let view = texture.create_view(&Default::default());
+        Tex { texture, view, width: pixels.width, height: pixels.height }
+    }
+}
+
+struct MediaInfo {
+    tex: Arc<Tex>,
+    linear: bool,
+}
+
+/// Media paths are stored relative to the project folder.
+pub fn resolve_media(dir: Option<&Path>, file: &str) -> PathBuf {
+    let p = Path::new(file);
+    match dir {
+        Some(d) if p.is_relative() => d.join(p),
+        _ => p.to_path_buf(),
+    }
+}
+
+pub fn working_format(p: Precision) -> wgpu::TextureFormat {
+    match p {
+        Precision::F16 => wgpu::TextureFormat::Rgba16Float,
+        Precision::F32 => wgpu::TextureFormat::Rgba32Float,
+    }
+}
+
+fn tex_desc(w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    }
+}
+
+fn hash_value(v: &Value, h: &mut impl Hasher) {
+    match v {
+        Value::Bool(b) => (0u8, b).hash(h),
+        Value::Number(n) => (1u8, n.to_bits()).hash(h),
+        Value::String(s) => (2u8, s).hash(h),
+        Value::Vec2(a) => (3u8, a.map(f64::to_bits)).hash(h),
+        Value::Vec4(a) => (4u8, a.map(f64::to_bits)).hash(h),
+        Value::Path(p) => {
+            (5u8, p.closed, p.points.len()).hash(h);
+            for q in &p.points {
+                (q.pos.map(f64::to_bits), q.in_handle.map(f64::to_bits), q.out_handle.map(f64::to_bits)).hash(h);
+            }
+        }
+    }
+}

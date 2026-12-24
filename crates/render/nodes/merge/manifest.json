@@ -1,0 +1,16 @@
+{
+  "kind": "merge",
+  "label": "Merge",
+  "category": "Composite",
+  "doc": "Composites foreground (A) onto background (B) with premultiplied blend modes. Separable modes follow the W3C compositing spec with source-over alpha.",
+  "inputs": [
+    { "name": "background", "label": "Background (B)" },
+    { "name": "foreground", "label": "Foreground (A)" }
+  ],
+  "params": [
+    { "name": "mode", "label": "Mode", "type": "enum", "default": "over",
+      "options": ["over", "add", "multiply", "screen", "overlay", "darken", "lighten", "difference", "subtract", "under", "in", "out", "atop", "xor", "soft_light", "hard_light", "color_dodge", "color_burn"] },
+    { "name": "opacity", "label": "Opacity", "type": "float", "min": 0, "max": 1, "default": 1 }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["background", "foreground"] }]
+}

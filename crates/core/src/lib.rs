@@ -1,0 +1,17 @@
+//! Kompy's document model: graph, timeline, keyframes, commands and undo.
+//! No UI or GPU code lives here.
+
+pub mod anim;
+pub mod command;
+pub mod file;
+pub mod model;
+pub mod session;
+pub mod spec;
+pub mod value;
+
+pub use anim::{Interp, Keyframe, Param};
+pub use command::{Command, CommandError};
+pub use model::{Link, Node, NodeId, Precision, Project, Settings, TimeRange, new_id};
+pub use session::{Actor, Event, EventKind, Session, SharedSession};
+pub use spec::{Catalog, NodeKindSpec, ParamSpec, ParamType, PortSpec};
+pub use value::{BezierPath, PathPoint, Rational, Value};

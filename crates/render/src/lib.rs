@@ -2,14 +2,15 @@
 
 mod display;
 mod gpu;
-mod test_pattern;
+pub mod kinds;
+mod readback;
+mod renderer;
 
 pub use display::{DisplayTransform, ViewerTarget};
 pub use gpu::Gpu;
-pub use test_pattern::TestPattern;
+pub use readback::{Encoding, Readback};
+pub use renderer::{RenderRequest, RenderStats, Rendered, Renderer, Tex, resolve_media, working_format};
 
-/// Working texture format: linear light, premultiplied alpha, half float.
-pub const WORKING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Display texture format handed to the UI. Values are sRGB-encoded by the
 /// display transform; the format itself is non-sRGB so samplers pass them through.
 pub const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

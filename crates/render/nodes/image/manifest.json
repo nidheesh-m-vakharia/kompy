@@ -1,0 +1,14 @@
+{
+  "kind": "image",
+  "label": "Image",
+  "category": "Input",
+  "doc": "A still image file (PNG, JPEG, TIFF, WebP, GIF, EXR). 8/16-bit files are treated as sRGB, float files as linear.",
+  "source": "image",
+  "params": [
+    { "name": "file", "label": "File", "type": "file", "default": "" },
+    { "name": "fit", "label": "Fit", "type": "enum", "options": ["fit", "fill", "stretch", "none"], "default": "fit",
+      "doc": "How the image maps onto the frame: fit inside, fill (crop), stretch, or native pixel size centered." },
+    { "name": "colorspace", "label": "Color space", "type": "enum", "options": ["auto", "srgb", "linear"], "default": "auto" }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["media"] }]
+}

@@ -5,7 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+kompy-core.workspace = true
+kompy-media.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 anyhow.workspace = true
 log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+half.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+image.workspace = true

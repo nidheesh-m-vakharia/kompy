@@ -1,0 +1,349 @@
+//! Typed edit commands. Every change to a project, from the UI or an agent,
+//! is one of these applied through `Session::apply`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::anim::{Interp, Keyframe, Param, default_ease};
+use crate::model::{Link, Node, NodeId, Project, Settings, TimeRange, new_id};
+use crate::spec::{Catalog, ParamType};
+use crate::value::Value;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command {
+    /// Adds a node. Unspecified params get the kind's defaults. `inputs` maps
+    /// port name to an upstream node id or name.
+    AddNode {
+        kind: String,
+        #[serde(default)]
+        id: Option<NodeId>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        position: Option<[f32; 2]>,
+        #[serde(default)]
+        params: BTreeMap<String, Param>,
+        #[serde(default)]
+        inputs: BTreeMap<String, String>,
+    },
+    DeleteNode { node: String },
+    /// Connects `from`'s output into `to`'s input `port`, replacing any link.
+    Connect { from: String, to: String, port: String },
+    Disconnect { node: String, port: String },
+    /// Replaces a parameter: a static value, or `{"keys": [...]}`.
+    SetParam { node: String, param: String, value: Param },
+    /// Adds or replaces the keyframe at `frame`. A static param becomes animated.
+    SetKeyframe {
+        node: String,
+        param: String,
+        frame: i64,
+        value: Value,
+        #[serde(default)]
+        interp: Option<Interp>,
+        #[serde(default)]
+        ease: Option<[f64; 4]>,
+    },
+    /// Removes the keyframe at `frame`. Removing the last one leaves its value static.
+    DeleteKeyframe { node: String, param: String, frame: i64 },
+    MoveNode { node: String, position: [f32; 2] },
+    RenameNode { node: String, name: String },
+    SetTimeRange { node: String, time: Option<TimeRange> },
+    SetBypass { node: String, bypass: bool },
+    SetSettings { settings: Settings },
+    /// Applies every command or none, as one undo step.
+    Batch { commands: Vec<Command> },
+}
+
+impl Command {
+    pub fn label(&self) -> String {
+        match self {
+            Command::AddNode { kind, .. } => format!("Add {kind}"),
+            Command::DeleteNode { .. } => "Delete node".into(),
+            Command::Connect { port, .. } => format!("Connect {port}"),
+            Command::Disconnect { port, .. } => format!("Disconnect {port}"),
+            Command::SetParam { param, .. } => format!("Set {param}"),
+            Command::SetKeyframe { param, frame, .. } => format!("Keyframe {param} @{frame}"),
+            Command::DeleteKeyframe { param, frame, .. } => format!("Delete key {param} @{frame}"),
+            Command::MoveNode { .. } => "Move node".into(),
+            Command::RenameNode { name, .. } => format!("Rename to {name}"),
+            Command::SetTimeRange { .. } => "Set time range".into(),
+            Command::SetBypass { bypass, .. } => if *bypass { "Bypass" } else { "Enable" }.into(),
+            Command::SetSettings { .. } => "Project settings".into(),
+            Command::Batch { commands } => match commands.as_slice() {
+                [one] => one.label(),
+                _ => format!("{} edits", commands.len()),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("{0}")]
+pub struct CommandError(pub String);
+
+fn err<T>(msg: impl Into<String>) -> Result<T, CommandError> {
+    Err(CommandError(msg.into()))
+}
+
+/// Result of applying a command: ids of nodes it created, in order.
+#[derive(Debug, Default, Clone)]
+pub struct Applied {
+    pub created: Vec<NodeId>,
+}
+
+/// Applies `cmd` to `project` in place. On error the project may be partly
+/// modified; `Session` applies to a copy and discards it on failure.
+pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut Applied) -> Result<(), CommandError> {
+    match cmd {
+        Command::AddNode { kind, id, name, position, params, inputs } => {
+            let Some(spec) = catalog.get(kind) else {
+                return err(format!("unknown node kind {kind:?}; valid kinds: {}", catalog.kind_names()));
+            };
+            let id = match id {
+                Some(id) if project.nodes.contains_key(id) => return err(format!("node id {id:?} already exists")),
+                Some(id) if !valid_id(id) => {
+                    return err(format!("node id {id:?} is invalid; use letters, digits, '_' or '-' (max 64)"));
+                }
+                Some(id) => id.clone(),
+                None => new_id("n"),
+            };
+            let name = name.clone().unwrap_or_else(|| unique_name(project, &spec.label));
+            let mut node = Node {
+                id: id.clone(),
+                kind: kind.clone(),
+                name,
+                position: position.unwrap_or_else(|| next_position(project)),
+                params: spec.params.iter().map(|p| (p.name.clone(), Param::Static(p.default.clone()))).collect(),
+                inputs: BTreeMap::new(),
+                time: None,
+                bypass: false,
+            };
+            for (pname, value) in params {
+                check_param(catalog, &node, pname, value)?;
+                node.params.insert(pname.clone(), value.clone());
+            }
+            project.nodes.insert(id.clone(), node);
+            for (port, from) in inputs {
+                connect(project, catalog, from, &id, port)?;
+            }
+            out.created.push(id);
+        }
+        Command::DeleteNode { node } => {
+            let id = resolve(project, node)?;
+            project.nodes.remove(&id);
+            for n in project.nodes.values_mut() {
+                n.inputs.retain(|_, l| l.node != id);
+            }
+        }
+        Command::Connect { from, to, port } => connect(project, catalog, from, to, port)?,
+        Command::Disconnect { node, port } => {
+            let id = resolve(project, node)?;
+            let n = project.nodes.get_mut(&id).unwrap();
+            if n.inputs.remove(port).is_none() {
+                let connected: Vec<_> = n.inputs.keys().cloned().collect();
+                return err(format!(
+                    "input {port:?} on {id} is not connected; connected inputs: {}",
+                    if connected.is_empty() { "(none)".into() } else { connected.join(", ") }
+                ));
+            }
+        }
+        Command::SetParam { node, param, value } => {
+            let id = resolve(project, node)?;
+            let mut value = value.clone();
+            if let Param::Animated { keys } = &mut value {
+                prepare_keys(keys);
+            }
+            check_param(catalog, &project.nodes[&id], param, &value)?;
+            project.nodes.get_mut(&id).unwrap().params.insert(param.clone(), value);
+        }
+        Command::SetKeyframe { node, param, frame, value, interp, ease } => {
+            let id = resolve(project, node)?;
+            let n = &project.nodes[&id];
+            let mut keys = match n.params.get(param) {
+                Some(Param::Animated { keys }) => keys.clone(),
+                _ => Vec::new(),
+            };
+            match keys.iter_mut().find(|k| k.frame == *frame) {
+                Some(k) => {
+                    k.value = value.clone();
+                    if let Some(i) = interp {
+                        k.interp = *i;
+                    }
+                    if let Some(e) = ease {
+                        k.ease = *e;
+                    }
+                }
+                None => keys.push(Keyframe {
+                    id: new_id("k"),
+                    frame: *frame,
+                    value: value.clone(),
+                    interp: interp.unwrap_or_default(),
+                    ease: ease.unwrap_or_else(default_ease),
+                }),
+            }
+            keys.sort_by_key(|k| k.frame);
+            let p = Param::Animated { keys };
+            check_param(catalog, n, param, &p)?;
+            project.nodes.get_mut(&id).unwrap().params.insert(param.clone(), p);
+        }
+        Command::DeleteKeyframe { node, param, frame } => {
+            let id = resolve(project, node)?;
+            let n = project.nodes.get_mut(&id).unwrap();
+            let Some(Param::Animated { keys }) = n.params.get_mut(param) else {
+                return err(format!("param {param:?} on {id} has no keyframes"));
+            };
+            let Some(i) = keys.iter().position(|k| k.frame == *frame) else {
+                let frames: Vec<String> = keys.iter().map(|k| k.frame.to_string()).collect();
+                return err(format!("no keyframe at frame {frame} on {id}.{param}; keyframes are at {}", frames.join(", ")));
+            };
+            let removed = keys.remove(i);
+            if keys.is_empty() {
+                n.params.insert(param.clone(), Param::Static(removed.value));
+            }
+        }
+        Command::MoveNode { node, position } => {
+            let id = resolve(project, node)?;
+            project.nodes.get_mut(&id).unwrap().position = *position;
+        }
+        Command::RenameNode { node, name } => {
+            let id = resolve(project, node)?;
+            if name.trim().is_empty() {
+                return err("node name must not be empty");
+            }
+            if project.nodes.values().any(|n| n.name == *name && n.id != id) {
+                return err(format!("another node is already named {name:?}"));
+            }
+            project.nodes.get_mut(&id).unwrap().name = name.clone();
+        }
+        Command::SetTimeRange { node, time } => {
+            let id = resolve(project, node)?;
+            if let Some(t) = time
+                && t.end <= t.start
+            {
+                return err(format!("time range end ({}) must be after start ({})", t.end, t.start));
+            }
+            project.nodes.get_mut(&id).unwrap().time = *time;
+        }
+        Command::SetBypass { node, bypass } => {
+            let id = resolve(project, node)?;
+            project.nodes.get_mut(&id).unwrap().bypass = *bypass;
+        }
+        Command::SetSettings { settings } => {
+            if settings.width == 0 || settings.height == 0 || settings.width > 16384 || settings.height > 16384 {
+                return err(format!(
+                    "project size {}x{} is invalid; width and height must be 1..=16384",
+                    settings.width, settings.height
+                ));
+            }
+            if !settings.frame_rate.is_valid() {
+                return err(format!(
+                    "frame rate {} is invalid; use a positive rational such as {{\"num\": 24000, \"den\": 1001}}",
+                    settings.frame_rate
+                ));
+            }
+            if settings.duration == 0 {
+                return err("duration must be at least 1 frame");
+            }
+            project.settings = settings.clone();
+        }
+        Command::Batch { commands } => {
+            for (i, c) in commands.iter().enumerate() {
+                apply(project, catalog, c, out)
+                    .map_err(|e| CommandError(format!("batch command {i} ({}): {}", c.label(), e.0)))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn resolve(project: &Project, id_or_name: &str) -> Result<NodeId, CommandError> {
+    match project.find(id_or_name) {
+        Some(n) => Ok(n.id.clone()),
+        None => {
+            let mut names: Vec<String> = project.nodes.values().map(|n| format!("{} ({})", n.id, n.name)).collect();
+            names.truncate(20);
+            err(format!(
+                "no node with id or name {id_or_name:?}; nodes: {}",
+                if names.is_empty() { "(project is empty)".into() } else { names.join(", ") }
+            ))
+        }
+    }
+}
+
+fn connect(project: &mut Project, catalog: &Catalog, from: &str, to: &str, port: &str) -> Result<(), CommandError> {
+    let from_id = resolve(project, from)?;
+    let to_id = resolve(project, to)?;
+    let to_node = &project.nodes[&to_id];
+    let spec = catalog.get(&to_node.kind).expect("node kinds are validated on add");
+    if spec.input(port).is_none() {
+        return err(format!("unknown input {port:?}; {} has inputs: {}", to_node.kind, spec.input_names()));
+    }
+    if project.is_upstream(&to_id, &from_id) {
+        return err(format!("connecting {from_id} into {to_id}.{port} would create a cycle"));
+    }
+    project.nodes.get_mut(&to_id).unwrap().inputs.insert(port.to_string(), Link::to(from_id));
+    Ok(())
+}
+
+fn prepare_keys(keys: &mut [Keyframe]) {
+    for k in keys.iter_mut() {
+        if k.id.is_empty() {
+            k.id = new_id("k");
+        }
+    }
+    keys.sort_by_key(|k| k.frame);
+}
+
+fn check_param(catalog: &Catalog, node: &Node, name: &str, value: &Param) -> Result<(), CommandError> {
+    let spec = catalog.get(&node.kind).expect("node kinds are validated on add");
+    let Some(ps) = spec.param(name) else {
+        return err(format!("unknown param {name:?} on {} ({}); valid params: {}", node.id, node.kind, spec.param_names()));
+    };
+    let where_ = format!("param {name:?} on {} ({})", node.id, node.kind);
+    match value {
+        Param::Static(v) => ps.ty.check(v).map_err(|e| CommandError(format!("{where_} {e}"))),
+        Param::Animated { keys } => {
+            if !ps.ty.animatable() {
+                return err(format!("{where_} cannot be animated; only number, color, point and path params can"));
+            }
+            if keys.is_empty() {
+                return err(format!("{where_}: keyframe list is empty; use a static value instead"));
+            }
+            if keys.windows(2).any(|w| w[0].frame == w[1].frame) {
+                return err(format!("{where_}: two keyframes share a frame"));
+            }
+            for k in keys {
+                ps.ty.check(&k.value).map_err(|e| CommandError(format!("{where_} keyframe at {} {e}", k.frame)))?;
+                if k.ease.iter().any(|x| !x.is_finite()) || !(0.0..=1.0).contains(&k.ease[0]) || !(0.0..=1.0).contains(&k.ease[2]) {
+                    return err(format!("{where_} keyframe at {}: ease x values must be in [0, 1]", k.frame));
+                }
+            }
+            if let ParamType::Path = ps.ty {
+                let n = keys[0].value.as_path().map(|p| p.points.len());
+                if keys.iter().any(|k| k.value.as_path().map(|p| p.points.len()) != n) {
+                    return err(format!("{where_}: every path keyframe needs the same number of points"));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn unique_name(project: &Project, base: &str) -> String {
+    let taken = |n: &str| project.nodes.values().any(|x| x.name == n);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap()
+}
+
+fn next_position(project: &Project) -> [f32; 2] {
+    let max_x = project.nodes.values().map(|n| n.position[0]).fold(f32::NEG_INFINITY, f32::max);
+    if max_x.is_finite() { [max_x + 220.0, 0.0] } else { [0.0, 0.0] }
+}

@@ -1,0 +1,245 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use kompy_core::*;
+
+fn catalog() -> Arc<Catalog> {
+    let float = |name: &str, d: f64, max: f64| ParamSpec {
+        name: name.into(),
+        label: name.into(),
+        ty: ParamType::Float { min: Some(0.0), max: Some(max) },
+        default: Value::Number(d),
+        doc: String::new(),
+    };
+    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new() };
+    Arc::new(Catalog::new([
+        NodeKindSpec {
+            kind: "solid".into(),
+            label: "Solid".into(),
+            category: "Input".into(),
+            doc: String::new(),
+            inputs: vec![],
+            params: vec![ParamSpec {
+                name: "color".into(),
+                label: "Color".into(),
+                ty: ParamType::Color,
+                default: Value::Vec4([1.0, 0.0, 0.0, 1.0]),
+                doc: String::new(),
+            }],
+        },
+        NodeKindSpec {
+            kind: "blur".into(),
+            label: "Blur".into(),
+            category: "Filter".into(),
+            doc: String::new(),
+            inputs: vec![port("source")],
+            params: vec![float("radius", 5.0, 500.0)],
+        },
+    ]))
+}
+
+fn add(s: &mut Session, kind: &str, id: &str) {
+    s.apply(
+        Command::AddNode {
+            kind: kind.into(),
+            id: Some(id.into()),
+            name: None,
+            position: None,
+            params: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+        },
+        Actor::User,
+    )
+    .unwrap();
+}
+
+#[test]
+fn undo_redo_restores_exact_state() {
+    let mut s = Session::new(catalog());
+    let empty = s.project().clone();
+    add(&mut s, "solid", "a");
+    add(&mut s, "blur", "b");
+    s.apply(Command::Connect { from: "a".into(), to: "b".into(), port: "source".into() }, Actor::Agent("t".into()))
+        .unwrap();
+    let full = s.project().clone();
+    s.apply(Command::DeleteNode { node: "a".into() }, Actor::User).unwrap();
+    assert!(s.project().nodes["b"].inputs.is_empty(), "delete removes links into downstream nodes");
+    s.undo(Actor::User);
+    assert_eq!(s.project(), &full);
+    s.undo(Actor::User);
+    s.undo(Actor::User);
+    s.undo(Actor::User);
+    assert_eq!(s.project(), &empty);
+    assert!(s.undo(Actor::User).is_none());
+    for _ in 0..3 {
+        s.redo(Actor::User);
+    }
+    assert_eq!(s.project(), &full);
+}
+
+#[test]
+fn batch_is_atomic_and_one_undo_step() {
+    let mut s = Session::new(catalog());
+    let bad = Command::Batch {
+        commands: vec![
+            Command::AddNode {
+                kind: "solid".into(),
+                id: Some("a".into()),
+                name: None,
+                position: None,
+                params: BTreeMap::new(),
+                inputs: BTreeMap::new(),
+            },
+            Command::SetParam { node: "a".into(), param: "radius".into(), value: Param::Static(Value::Number(1.0)) },
+        ],
+    };
+    let e = s.apply(bad, Actor::User).unwrap_err();
+    assert!(e.0.contains("batch command 1"), "{e}");
+    assert!(e.0.contains("valid params: color"), "{e}");
+    assert!(s.project().nodes.is_empty(), "failed batch leaves no trace");
+
+    let good = Command::Batch {
+        commands: vec![
+            Command::AddNode {
+                kind: "solid".into(),
+                id: Some("a".into()),
+                name: None,
+                position: None,
+                params: BTreeMap::new(),
+                inputs: BTreeMap::new(),
+            },
+            Command::AddNode {
+                kind: "blur".into(),
+                id: Some("b".into()),
+                name: None,
+                position: None,
+                params: BTreeMap::new(),
+                inputs: [("source".to_string(), "a".to_string())].into(),
+            },
+        ],
+    };
+    s.apply(good, Actor::User).unwrap();
+    assert_eq!(s.project().nodes.len(), 2);
+    assert_eq!(s.history().len(), 1);
+    s.undo(Actor::User);
+    assert!(s.project().nodes.is_empty());
+}
+
+#[test]
+fn errors_explain_what_is_valid() {
+    let mut s = Session::new(catalog());
+    add(&mut s, "blur", "b");
+    let e = s
+        .apply(Command::SetParam { node: "b".into(), param: "radius".into(), value: Param::Static(Value::Number(900.0)) }, Actor::User)
+        .unwrap_err();
+    assert!(e.0.contains("in [0, 500]") && e.0.contains("900"), "{e}");
+    let e = s.apply(Command::Connect { from: "b".into(), to: "b".into(), port: "src".into() }, Actor::User).unwrap_err();
+    assert!(e.0.contains("has inputs: source"), "{e}");
+    let e = s.apply(Command::Connect { from: "b".into(), to: "b".into(), port: "source".into() }, Actor::User).unwrap_err();
+    assert!(e.0.contains("cycle"), "{e}");
+    let e = s
+        .apply(
+            Command::AddNode { kind: "nope".into(), id: None, name: None, position: None, params: BTreeMap::new(), inputs: BTreeMap::new() },
+            Actor::User,
+        )
+        .unwrap_err();
+    assert!(e.0.contains("valid kinds: blur, solid"), "{e}");
+}
+
+#[test]
+fn merge_key_coalesces_drags() {
+    let mut s = Session::new(catalog());
+    add(&mut s, "blur", "b");
+    for r in [1.0, 2.0, 3.0] {
+        s.apply_merging(
+            Command::SetParam { node: "b".into(), param: "radius".into(), value: Param::Static(Value::Number(r)) },
+            Actor::User,
+            Some("drag".into()),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.history().len(), 2);
+    s.undo(Actor::User);
+    assert_eq!(s.project().nodes["b"].params["radius"], Param::Static(Value::Number(5.0)));
+}
+
+#[test]
+fn keyframes_interpolate() {
+    let mut s = Session::new(catalog());
+    add(&mut s, "blur", "b");
+    let key = |frame, v: f64, interp| Command::SetKeyframe {
+        node: "b".into(),
+        param: "radius".into(),
+        frame,
+        value: Value::Number(v),
+        interp: Some(interp),
+        ease: None,
+    };
+    s.apply(key(10, 0.0, Interp::Linear), Actor::User).unwrap();
+    s.apply(key(20, 100.0, Interp::Hold), Actor::User).unwrap();
+    s.apply(key(30, 0.0, Interp::Linear), Actor::User).unwrap();
+    let p = &s.project().nodes["b"].params["radius"];
+    assert_eq!(p.value_at(0.0), Value::Number(0.0));
+    assert_eq!(p.value_at(15.0), Value::Number(50.0));
+    assert_eq!(p.value_at(25.0), Value::Number(100.0), "hold");
+    assert_eq!(p.value_at(99.0), Value::Number(0.0));
+    // bezier ease is symmetric about the midpoint
+    assert!((anim::cubic_ease([0.42, 0.0, 0.58, 1.0], 0.5) - 0.5).abs() < 1e-6);
+    assert!(anim::cubic_ease([0.42, 0.0, 0.58, 1.0], 0.25) < 0.25);
+    s.apply(Command::DeleteKeyframe { node: "b".into(), param: "radius".into(), frame: 10 }, Actor::User).unwrap();
+    s.apply(Command::DeleteKeyframe { node: "b".into(), param: "radius".into(), frame: 20 }, Actor::User).unwrap();
+    s.apply(Command::DeleteKeyframe { node: "b".into(), param: "radius".into(), frame: 30 }, Actor::User).unwrap();
+    assert_eq!(s.project().nodes["b"].params["radius"], Param::Static(Value::Number(0.0)));
+}
+
+#[test]
+fn project_round_trips_through_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(catalog());
+    add(&mut s, "solid", "a");
+    add(&mut s, "blur", "b");
+    s.apply(Command::Connect { from: "a".into(), to: "b".into(), port: "source".into() }, Actor::User).unwrap();
+    s.apply(
+        Command::SetKeyframe { node: "b".into(), param: "radius".into(), frame: 3, value: Value::Number(0.1), interp: None, ease: None },
+        Actor::User,
+    )
+    .unwrap();
+    s.apply(
+        Command::SetSettings { settings: Settings { frame_rate: Rational::new(24000, 1001), ..Default::default() } },
+        Actor::User,
+    )
+    .unwrap();
+    s.save(Some(dir.path())).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("project.json")).unwrap();
+    assert!(text.contains("\"num\": 24000"), "rational frame rate is stored exactly");
+    assert!(text.contains("\"radius\""));
+    let loaded = Session::open(catalog(), dir.path()).unwrap();
+    assert_eq!(loaded.project(), s.project());
+    // Saving again produces byte-identical output (stable ordering).
+    assert_eq!(file::to_json(loaded.project()), text);
+}
+
+#[test]
+fn refuses_future_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("project.json"), r#"{"schema": 99, "settings": {}}"#).unwrap();
+    let e = file::load(dir.path()).unwrap_err().to_string();
+    assert!(e.contains("schema 99"), "{e}");
+}
+
+#[test]
+fn subscribers_see_agent_edits() {
+    let mut s = Session::new(catalog());
+    let rx = s.subscribe();
+    add(&mut s, "solid", "a");
+    s.apply(
+        Command::SetParam { node: "a".into(), param: "color".into(), value: Param::Static(Value::Vec4([0.0, 1.0, 0.0, 1.0])) },
+        Actor::Agent("claude".into()),
+    )
+    .unwrap();
+    let evs: Vec<Event> = rx.try_iter().collect();
+    assert_eq!(evs.len(), 2);
+    assert_eq!(evs[1].actor, Actor::Agent("claude".into()));
+    assert_eq!(evs[1].touched, vec!["a".to_string()]);
+    assert_eq!(s.last_actor_of("a"), Some(&Actor::Agent("claude".into())));
+}

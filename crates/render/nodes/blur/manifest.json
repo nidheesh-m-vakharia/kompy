@@ -1,0 +1,14 @@
+{
+  "kind": "blur",
+  "label": "Blur",
+  "category": "Filter",
+  "doc": "Gaussian blur. Radius is about two standard deviations, in project pixels.",
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "radius", "label": "Radius", "type": "float", "min": 0, "max": 500, "default": 10 }
+  ],
+  "passes": [
+    { "entry": "blur_h", "inputs": ["source"] },
+    { "entry": "blur_v", "inputs": ["pass0"] }
+  ]
+}

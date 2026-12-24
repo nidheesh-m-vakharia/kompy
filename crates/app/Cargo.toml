@@ -18,3 +18,4 @@ log.workspace = true
 env_logger.workspace = true
 kompy-render.workspace = true
 
+kompy-core.workspace = true

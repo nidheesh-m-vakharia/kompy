@@ -1,0 +1,10 @@
+{
+  "kind": "solid",
+  "label": "Solid",
+  "category": "Input",
+  "doc": "Fills the frame with one color.",
+  "params": [
+    { "name": "color", "label": "Color", "type": "color", "default": [0.5, 0.5, 0.5, 1.0] }
+  ],
+  "passes": [{ "entry": "main" }]
+}

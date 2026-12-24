@@ -1023,6 +1023,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2859,6 +2868,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kompy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kompy-core",
+ "kompy-media",
+ "kompy-render",
+]
+
+[[package]]
 name = "kompy-app"
 version = "0.1.0"
 dependencies = [
@@ -2867,9 +2886,32 @@ dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
  "gpui_ce_wgpu",
+ "kompy-core",
  "kompy-render",
  "log",
  "wgpu",
+]
+
+[[package]]
+name = "kompy-core"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "fastrand",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "kompy-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "half",
+ "image",
 ]
 
 [[package]]
@@ -2877,8 +2919,15 @@ name = "kompy-render"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "half",
+ "image",
+ "kompy-core",
+ "kompy-media",
  "log",
  "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "tempfile",
  "wgpu",
 ]
 

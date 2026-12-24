@@ -1,0 +1,11 @@
+[package]
+name = "kompy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kompy-core.workspace = true
+kompy-render.workspace = true
+kompy-media.workspace = true
+anyhow.workspace = true

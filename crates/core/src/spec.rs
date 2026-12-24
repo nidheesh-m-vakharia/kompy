@@ -1,0 +1,188 @@
+//! Node kind specifications: the ports and parameters each kind has. The
+//! render crate loads them from effect manifests; core uses them to validate
+//! every command and to create nodes with defaults.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::value::Value;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ParamType {
+    Float {
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+    },
+    Int {
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+    },
+    Bool,
+    /// Linear RGBA, straight (not premultiplied) for editing.
+    Color,
+    /// A position or size in project pixels.
+    Point,
+    Enum {
+        options: Vec<String>,
+    },
+    String,
+    /// A media file path, stored relative to the project folder.
+    File,
+    /// A bezier path (masks and shapes).
+    Path,
+}
+
+impl ParamType {
+    pub fn animatable(&self) -> bool {
+        matches!(
+            self,
+            ParamType::Float { .. }
+                | ParamType::Int { .. }
+                | ParamType::Color
+                | ParamType::Point
+                | ParamType::Path
+        )
+    }
+
+    /// Human description of valid values, used in error messages.
+    pub fn describe(&self) -> String {
+        let range = |min: &Option<f64>, max: &Option<f64>| match (min, max) {
+            (Some(a), Some(b)) => format!(" in [{a}, {b}]"),
+            (Some(a), None) => format!(" >= {a}"),
+            (None, Some(b)) => format!(" <= {b}"),
+            (None, None) => String::new(),
+        };
+        match self {
+            ParamType::Float { min, max } => format!("a number{}", range(min, max)),
+            ParamType::Int { min, max } => format!("an integer{}", range(min, max)),
+            ParamType::Bool => "true or false".into(),
+            ParamType::Color => "a linear RGBA color [r, g, b, a]".into(),
+            ParamType::Point => "a point [x, y] in pixels".into(),
+            ParamType::Enum { options } => format!("one of {}", options.join(", ")),
+            ParamType::String => "a string".into(),
+            ParamType::File => "a file path relative to the project folder".into(),
+            ParamType::Path => "a path {\"points\": [{\"id\", \"pos\": [x, y], \"in_handle\", \"out_handle\"}], \"closed\"}".into(),
+        }
+    }
+
+    /// Checks a value against this type, returning a reason if invalid.
+    pub fn check(&self, v: &Value) -> Result<(), String> {
+        let in_range = |n: f64, min: &Option<f64>, max: &Option<f64>| {
+            n.is_finite() && min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
+        };
+        let ok = match (self, v) {
+            (ParamType::Float { min, max }, Value::Number(n)) => in_range(*n, min, max),
+            (ParamType::Int { min, max }, Value::Number(n)) => n.fract() == 0.0 && in_range(*n, min, max),
+            (ParamType::Bool, Value::Bool(_)) => true,
+            (ParamType::Color, Value::Vec4(c)) => c.iter().all(|x| x.is_finite()),
+            (ParamType::Point, Value::Vec2(p)) => p.iter().all(|x| x.is_finite()),
+            (ParamType::Enum { options }, Value::String(s)) => options.contains(s),
+            (ParamType::String | ParamType::File, Value::String(_)) => true,
+            (ParamType::Path, Value::Path(p)) => p
+                .points
+                .iter()
+                .all(|q| q.pos.iter().chain(&q.in_handle).chain(&q.out_handle).all(|x| x.is_finite())),
+            _ => false,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("expects {}, got {}", self.describe(), describe_value(v)))
+        }
+    }
+}
+
+fn describe_value(v: &Value) -> String {
+    match v {
+        Value::Number(n) => format!("{n}"),
+        Value::String(s) => format!("{s:?}"),
+        Value::Bool(b) => format!("{b}"),
+        other => other.shape().to_string(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamSpec {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(flatten)]
+    pub ty: ParamType,
+    pub default: Value,
+    #[serde(default)]
+    pub doc: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortSpec {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub doc: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeKindSpec {
+    pub kind: String,
+    pub label: String,
+    pub category: String,
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub inputs: Vec<PortSpec>,
+    #[serde(default)]
+    pub params: Vec<ParamSpec>,
+}
+
+impl NodeKindSpec {
+    pub fn param(&self, name: &str) -> Option<&ParamSpec> {
+        self.params.iter().find(|p| p.name == name)
+    }
+
+    pub fn input(&self, name: &str) -> Option<&PortSpec> {
+        self.inputs.iter().find(|p| p.name == name)
+    }
+
+    pub fn param_names(&self) -> String {
+        self.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
+    pub fn input_names(&self) -> String {
+        if self.inputs.is_empty() {
+            "(none)".into()
+        } else {
+            self.inputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+        }
+    }
+}
+
+/// All node kinds known to this build.
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+    kinds: BTreeMap<String, NodeKindSpec>,
+}
+
+impl Catalog {
+    pub fn new(kinds: impl IntoIterator<Item = NodeKindSpec>) -> Self {
+        Self { kinds: kinds.into_iter().map(|k| (k.kind.clone(), k)).collect() }
+    }
+
+    pub fn get(&self, kind: &str) -> Option<&NodeKindSpec> {
+        self.kinds.get(kind)
+    }
+
+    pub fn kinds(&self) -> impl Iterator<Item = &NodeKindSpec> {
+        self.kinds.values()
+    }
+
+    pub fn kind_names(&self) -> String {
+        self.kinds.keys().cloned().collect::<Vec<_>>().join(", ")
+    }
+}
