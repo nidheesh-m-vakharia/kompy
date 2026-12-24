@@ -135,3 +135,21 @@ fn errors_name_the_node() {
     assert!(format!("{e:#}").contains("has no file set"), "{e:#}");
     let _ = Arc::new(());
 }
+
+#[test]
+fn trimmed_effect_passes_its_input_through_outside_its_range() {
+    let (mut r, rb, mut s) = setup();
+    add(&mut s, "solid", "plate", &[("color", Value::Vec4([1.0, 1.0, 1.0, 1.0]))], &[]);
+    add(&mut s, "solid", "fg", &[("color", Value::Vec4([0.0, 0.0, 0.0, 1.0]))], &[]);
+    add(&mut s, "merge", "m", &[], &[("background", "plate"), ("foreground", "fg")]);
+    s.apply(Command::SetTimeRange { node: "m".into(), time: Some(TimeRange { start: 10, end: 20, offset: 0 }) }, Actor::User).unwrap();
+    s.apply(Command::SetTimeRange { node: "fg".into(), time: Some(TimeRange { start: 0, end: 5, offset: 0 }) }, Actor::User).unwrap();
+    let at = |r: &mut Renderer, frame| {
+        let out = r.render(&RenderRequest { project: s.project(), dir: None, node: "m", frame, scale: 1.0 }).unwrap();
+        rb.read(r.gpu(), &out.tex, Encoding::LinearPremultiplied).unwrap().pixel(3, 3)
+    };
+    // Outside the merge's range: the background shows, not transparency.
+    assert!(close(at(&mut r, 2), [1.0; 4]), "effect outside range must pass input through");
+    // Inside the merge's range but outside the source's: the source is transparent.
+    assert!(close(at(&mut r, 12), [1.0; 4]));
+}

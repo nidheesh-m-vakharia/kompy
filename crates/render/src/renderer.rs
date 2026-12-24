@@ -165,12 +165,11 @@ impl Renderer {
         let (w, h) = Self::output_size(req.project, req.scale);
         let precision = req.project.settings.precision;
 
-        if !node.visible_at(req.frame) {
-            return self.transparent(w, h, precision, encoder);
-        }
         let kind = self.kinds.get(&node.kind).ok_or_else(|| anyhow!("unknown node kind {:?}", node.kind))?;
-        if node.bypass {
-            // A bypassed node passes its first input through.
+        if node.bypass || !node.visible_at(req.frame) {
+            // A bypassed node, or an effect outside its time range, passes
+            // its first input through (merge: the background). A source
+            // node (no inputs) outside its range is transparent.
             return match kind.spec.inputs.first().and_then(|p| node.inputs.get(&p.name)) {
                 Some(link) => {
                     visiting.push(id.to_string());
