@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# GPUI community edition, pinned to a commit: the viewer depends on its
+# custom-gpu API, and the 0.3.0 release deadlocks opening a window on macOS
+# (fixed on main). See DESIGN.md section 3.
+gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "7b7813b15e17ecb1ab5a83ba68b87697f5f8d3db", features = ["custom-gpu", "font-kit"] }
+gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/gpui-ce/gpui-ce", rev = "7b7813b15e17ecb1ab5a83ba68b87697f5f8d3db", features = ["macos-wgpu", "font-kit"] }
+gpui_wgpu = { package = "gpui_ce_wgpu", git = "https://github.com/gpui-ce/gpui-ce", rev = "7b7813b15e17ecb1ab5a83ba68b87697f5f8d3db", features = ["custom-gpu"] }
+# Must match the wgpu that gpui_ce_wgpu links so the device can be shared.
+wgpu = "29.0.4"
+pollster = "0.4"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+
+kompy-render = { path = "crates/render" }
+
+[profile.release]
+debug = 1
