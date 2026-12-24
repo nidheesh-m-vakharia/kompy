@@ -16,6 +16,8 @@ wgpu.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
-kompy-render.workspace = true
-
+futures = "0.3"
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
 kompy-core.workspace = true
+kompy-render.workspace = true

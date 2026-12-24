@@ -1,0 +1,789 @@
+//! The editor window: owns UI state, routes every edit through the session,
+//! schedules renders and handles shortcuts.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use gpui::{
+    Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Window, div, point, prelude::*, px,
+};
+use kompy_core::{Actor, Command, NodeId, Param, Project, SharedSession, Value};
+use kompy_render::Gpu;
+
+use crate::render_worker::{Frame, RenderWorker, Request, Response};
+use crate::theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Graph,
+    Split,
+    Viewer,
+}
+
+/// The gesture in progress, if any. Mouse moves and releases are handled at
+/// the window root so drags keep working outside the element they began on.
+#[derive(Clone, Debug, Default)]
+pub enum Drag {
+    #[default]
+    None,
+    Pan { start: Point<Pixels>, pan0: Point<f32> },
+    MoveNodes { start: Point<Pixels>, origins: Vec<(NodeId, [f32; 2])>, key: String, moved: bool },
+    Connect { from: NodeId, mouse: Point<Pixels> },
+    Marquee { start: Point<Pixels>, now: Point<Pixels>, additive: bool },
+    Scrub { field: Field, start_x: f32, start: f64, step: f64, key: String, moved: bool },
+    Playhead,
+}
+
+/// One editable number: a component of a node param (or a project setting).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub node: Option<NodeId>,
+    pub param: String,
+    pub comp: usize,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub int: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum EditTarget {
+    Number(Field),
+    Text { node: NodeId, param: String },
+    Rename(NodeId),
+}
+
+#[derive(Clone, Debug)]
+pub struct TextEdit {
+    pub target: EditTarget,
+    pub buffer: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Palette {
+    pub query: String,
+    pub index: usize,
+}
+
+#[derive(Default)]
+pub struct ViewerState {
+    pub worker: Option<RenderWorker>,
+    pub frame: Option<Frame>,
+    pub error: Option<String>,
+    in_flight: bool,
+    last_key: Option<(u64, String, i64, u32)>,
+}
+
+pub struct Workspace {
+    pub session: SharedSession,
+    pub project: Arc<Project>,
+    pub revision: u64,
+    pub focus: FocusHandle,
+    pub selection: BTreeSet<NodeId>,
+    pub frame: i64,
+    pub playing: Option<(Instant, i64)>,
+    pub mode: ViewMode,
+    pub pan: Point<f32>,
+    pub zoom: f32,
+    pub drag: Drag,
+    pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub ruler_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub viewer: ViewerState,
+    pub palette: Option<Palette>,
+    pub edit: Option<TextEdit>,
+    pub status: Option<(String, Instant)>,
+    pub interacting: bool,
+    space_held: bool,
+    space_used: bool,
+    gesture_seq: u64,
+    pub fit_pending: bool,
+}
+
+impl Workspace {
+    pub fn new(session: SharedSession, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let (project, revision) = {
+            let s = session.lock();
+            (Arc::new(s.project().clone()), s.revision())
+        };
+        let rx = session.lock().subscribe();
+        // Edits can come from other threads (the agent); refresh when they do.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let mut changed = false;
+                while rx.try_recv().is_ok() {
+                    changed = true;
+                }
+                if changed && this.update(cx, |ws, cx| ws.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Autosave every 30 s while dirty.
+        let autosave = session.clone();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                if let Err(e) = autosave.lock().autosave() {
+                    log::warn!("autosave failed: {e}");
+                }
+            }
+        })
+        .detach();
+        Self {
+            session,
+            project,
+            revision,
+            focus,
+            selection: BTreeSet::new(),
+            frame: 0,
+            playing: None,
+            mode: ViewMode::Split,
+            pan: point(80.0, 80.0),
+            zoom: 1.0,
+            drag: Drag::None,
+            canvas_bounds: Rc::new(Cell::new(Bounds::default())),
+            ruler_bounds: Rc::new(Cell::new(Bounds::default())),
+            viewer: ViewerState::default(),
+            palette: None,
+            edit: None,
+            status: None,
+            interacting: false,
+            space_held: false,
+            space_used: false,
+            gesture_seq: 0,
+            fit_pending: true,
+        }
+    }
+
+    /// Re-reads the project after any change (ours or the agent's).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let s = self.session.lock();
+        if s.revision() != self.revision {
+            self.project = Arc::new(s.project().clone());
+            self.revision = s.revision();
+            drop(s);
+            self.selection.retain(|id| self.project.nodes.contains_key(id));
+            self.request_render();
+            cx.notify();
+        }
+    }
+
+    pub fn dir(&self) -> Option<PathBuf> {
+        self.session.lock().dir().map(|p| p.to_path_buf())
+    }
+
+    /// Applies a user edit. `merge` groups a continuous gesture into one undo step.
+    pub fn apply(&mut self, cmd: Command, merge: Option<String>, cx: &mut Context<Self>) -> Option<Vec<NodeId>> {
+        let result = self.session.lock().apply_merging(cmd, Actor::User, merge);
+        match result {
+            Ok(r) => {
+                self.refresh(cx);
+                Some(r.created)
+            }
+            Err(e) => {
+                self.flash(e.0, cx);
+                None
+            }
+        }
+    }
+
+    pub fn flash(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = Some((msg.into(), Instant::now()));
+        cx.notify();
+    }
+
+    pub fn next_gesture(&mut self) -> String {
+        self.gesture_seq += 1;
+        format!("g{}", self.gesture_seq)
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let label = self.session.lock().undo(Actor::User);
+        self.refresh(cx);
+        if let Some(l) = label {
+            self.flash(format!("Undo: {l}"), cx);
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        let label = self.session.lock().redo(Actor::User);
+        self.refresh(cx);
+        if let Some(l) = label {
+            self.flash(format!("Redo: {l}"), cx);
+        }
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.dir().is_none() {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let rx = cx.prompt_for_new_path(&home, Some("Untitled.kompy"));
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(path))) = rx.await {
+                    let _ = this.update(cx, |ws, cx| {
+                        let r = ws.session.lock().save(Some(&path));
+                        match r {
+                            Ok(p) => ws.flash(format!("Saved {}", p.display()), cx),
+                            Err(e) => ws.flash(e.to_string(), cx),
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        let r = self.session.lock().save(None);
+        match r {
+            Ok(p) => self.flash(format!("Saved {}", p.display()), cx),
+            Err(e) => self.flash(e.to_string(), cx),
+        }
+    }
+
+    pub fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let commands = self.selection.iter().map(|id| Command::DeleteNode { node: id.clone() }).collect();
+        self.apply(Command::Batch { commands }, None, cx);
+        self.selection.clear();
+    }
+
+    pub fn duplicate_selection(&mut self, cx: &mut Context<Self>) {
+        let nodes: Vec<_> = self.selection.iter().filter_map(|id| self.project.nodes.get(id).cloned()).collect();
+        if nodes.is_empty() {
+            return;
+        }
+        let commands = nodes
+            .iter()
+            .map(|n| Command::AddNode {
+                kind: n.kind.clone(),
+                id: None,
+                name: None,
+                position: Some([n.position[0] + 30.0, n.position[1] + 30.0]),
+                params: n.params.clone(),
+                inputs: n.inputs.iter().map(|(p, l)| (p.clone(), l.node.clone())).collect(),
+            })
+            .collect();
+        if let Some(created) = self.apply(Command::Batch { commands }, None, cx) {
+            self.selection = created.into_iter().collect();
+        }
+    }
+
+    /// Adds a node of `kind`. If one node is selected, the new node takes it
+    /// as its first input and sits below it.
+    pub fn add_node(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let spec = self.session.lock().catalog().get(kind).cloned();
+        let Some(spec) = spec else { return };
+        let upstream = (self.selection.len() == 1).then(|| self.selection.first().cloned()).flatten();
+        let position = match upstream.as_ref().and_then(|id| self.project.nodes.get(id)) {
+            Some(n) => [n.position[0], n.position[1] + 140.0],
+            None => {
+                let b = self.canvas_bounds.get();
+                let c = [f32::from(b.size.width) / 2.0, f32::from(b.size.height) / 2.0];
+                [((c[0] - self.pan.x) / self.zoom - theme::NODE_W / 2.0).round(), ((c[1] - self.pan.y) / self.zoom - 40.0).round()]
+            }
+        };
+        let mut inputs = std::collections::BTreeMap::new();
+        if let (Some(up), Some(port)) = (&upstream, spec.inputs.first()) {
+            inputs.insert(port.name.clone(), up.clone());
+        }
+        let cmd = Command::AddNode {
+            kind: kind.into(),
+            id: None,
+            name: None,
+            position: Some(position),
+            params: Default::default(),
+            inputs,
+        };
+        if let Some(created) = self.apply(cmd, None, cx) {
+            self.selection = created.into_iter().collect();
+        }
+    }
+
+    /// Connects the selected node to the viewer (creating one if needed).
+    pub fn view_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(sel) = self.selection.first().cloned() else { return };
+        if self.project.nodes.get(&sel).is_some_and(|n| n.kind == "viewer") {
+            return;
+        }
+        match self.project.nodes.values().find(|n| n.kind == "viewer").map(|n| n.id.clone()) {
+            Some(v) => {
+                self.apply(Command::Connect { from: sel, to: v, port: "source".into() }, None, cx);
+            }
+            None => {
+                let pos = self.project.nodes[&sel].position;
+                self.apply(
+                    Command::AddNode {
+                        kind: "viewer".into(),
+                        id: None,
+                        name: None,
+                        position: Some([pos[0] + 220.0, pos[1]]),
+                        params: Default::default(),
+                        inputs: [("source".to_string(), sel)].into(),
+                    },
+                    None,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// The node the viewer shows: the first connected viewer node, else the
+    /// single selected node, else the most recently positioned node.
+    pub fn viewed_node(&self) -> Option<NodeId> {
+        let viewer = self.project.nodes.values().find(|n| n.kind == "viewer" && !n.inputs.is_empty());
+        if let Some(v) = viewer {
+            return Some(v.id.clone());
+        }
+        if self.selection.len() == 1 {
+            return self.selection.first().cloned();
+        }
+        self.project.nodes.values().max_by(|a, b| a.position[1].total_cmp(&b.position[1])).map(|n| n.id.clone())
+    }
+
+    pub fn ensure_worker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.worker.is_some() || self.viewer.error.is_some() {
+            return;
+        }
+        let Some(ctx) = window.gpu_context() else {
+            self.viewer.error = Some("window has no wgpu context".into());
+            return;
+        };
+        let Ok(ctx) = ctx.downcast::<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>() else {
+            self.viewer.error = Some("window GPU context is not wgpu".into());
+            return;
+        };
+        let (device, queue) = *ctx;
+        match RenderWorker::start(Gpu::new(device, queue)) {
+            Ok((worker, mut rx)) => {
+                self.viewer.worker = Some(worker);
+                cx.spawn(async move |this, cx| {
+                    while let Some(resp) = rx.next().await {
+                        if this.update(cx, |ws, cx| ws.on_render(resp, cx)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                self.request_render();
+            }
+            Err(e) => self.viewer.error = Some(format!("{e:#}")),
+        }
+    }
+
+    fn on_render(&mut self, resp: Response, cx: &mut Context<Self>) {
+        self.viewer.in_flight = false;
+        match resp {
+            Response::Frame(f) => {
+                self.viewer.frame = Some(f);
+                self.viewer.error = None;
+            }
+            Response::Error { message, .. } => self.viewer.error = Some(message),
+        }
+        self.request_render();
+        cx.notify();
+    }
+
+    /// Sends a render if what the viewer should show changed. At most one
+    /// request is in flight; the next goes out when it returns.
+    pub fn request_render(&mut self) {
+        let Some(worker) = &self.viewer.worker else { return };
+        if self.viewer.in_flight {
+            return;
+        }
+        let Some(node) = self.viewed_node() else {
+            self.viewer.frame = None;
+            return;
+        };
+        // Drop to half resolution while dragging values or playing back.
+        let scale = if self.interacting { 0.5 } else { 1.0 };
+        let key = (self.revision, node.clone(), self.frame, (scale * 100.0) as u32);
+        if self.viewer.last_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.viewer.in_flight = true;
+        self.viewer.last_key = Some(key);
+        worker.send(Request {
+            project: self.project.clone(),
+            dir: self.dir(),
+            node,
+            frame: self.frame,
+            scale,
+        });
+    }
+
+    pub fn set_frame(&mut self, frame: i64, cx: &mut Context<Self>) {
+        let max = self.project.settings.duration as i64 - 1;
+        self.frame = frame.clamp(0, max.max(0));
+        self.request_render();
+        cx.notify();
+    }
+
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        self.playing = match self.playing {
+            Some(_) => None,
+            None => Some((Instant::now(), self.frame)),
+        };
+        cx.notify();
+    }
+
+    /// Advances playback in real time (frames are dropped, not delayed, if
+    /// rendering falls behind).
+    pub fn tick_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((start, frame0)) = self.playing {
+            let fps = self.project.settings.frame_rate.as_f64();
+            let dur = self.project.settings.duration as i64;
+            let f = frame0 + (start.elapsed().as_secs_f64() * fps) as i64;
+            self.frame = f.rem_euclid(dur.max(1));
+            self.request_render();
+            window.request_animation_frame();
+            let _ = cx;
+        }
+    }
+
+    // ---- value editing -------------------------------------------------
+
+    /// Current numeric value of a field at the current frame.
+    pub fn field_value(&self, f: &Field) -> f64 {
+        match &f.node {
+            None => setting_value(&self.project, &f.param),
+            Some(id) => {
+                let Some(n) = self.project.nodes.get(id) else { return 0.0 };
+                match n.param_at(&f.param, self.frame as f64) {
+                    Some(Value::Number(x)) => x,
+                    Some(Value::Vec2(v)) => v[f.comp.min(1)],
+                    Some(Value::Vec4(v)) => v[f.comp.min(3)],
+                    _ => 0.0,
+                }
+            }
+        }
+    }
+
+    /// Sets one field. Animated params get a keyframe at the current frame
+    /// (like After Effects); static ones change their value.
+    pub fn set_field(&mut self, f: &Field, mut x: f64, merge: Option<String>, cx: &mut Context<Self>) {
+        if let Some(m) = f.min {
+            x = x.max(m);
+        }
+        if let Some(m) = f.max {
+            x = x.min(m);
+        }
+        if f.int {
+            x = x.round();
+        }
+        let Some(id) = &f.node else {
+            let mut settings = self.project.settings.clone();
+            match f.param.as_str() {
+                "width" => settings.width = x.max(1.0) as u32,
+                "height" => settings.height = x.max(1.0) as u32,
+                "duration" => settings.duration = x.max(1.0) as u32,
+                _ => return,
+            }
+            self.apply(Command::SetSettings { settings }, merge, cx);
+            return;
+        };
+        let Some(n) = self.project.nodes.get(id) else { return };
+        let Some(param) = n.params.get(&f.param) else { return };
+        let value = match param.value_at(self.frame as f64) {
+            Value::Number(_) => Value::Number(x),
+            Value::Vec2(mut v) => {
+                v[f.comp.min(1)] = x;
+                Value::Vec2(v)
+            }
+            Value::Vec4(mut v) => {
+                v[f.comp.min(3)] = x;
+                Value::Vec4(v)
+            }
+            _ => return,
+        };
+        let cmd = if param.is_animated() {
+            Command::SetKeyframe { node: id.clone(), param: f.param.clone(), frame: self.frame, value, interp: None, ease: None }
+        } else {
+            Command::SetParam { node: id.clone(), param: f.param.clone(), value: Param::Static(value) }
+        };
+        self.apply(cmd, merge, cx);
+    }
+
+    /// Adds a keyframe at the current frame, or removes the one there.
+    pub fn toggle_key(&mut self, node: &str, param: &str, cx: &mut Context<Self>) {
+        let Some(n) = self.project.nodes.get(node) else { return };
+        let Some(p) = n.params.get(param) else { return };
+        let cmd = if p.keys().iter().any(|k| k.frame == self.frame) {
+            Command::DeleteKeyframe { node: node.into(), param: param.into(), frame: self.frame }
+        } else {
+            Command::SetKeyframe {
+                node: node.into(),
+                param: param.into(),
+                frame: self.frame,
+                value: p.value_at(self.frame as f64),
+                interp: None,
+                ease: None,
+            }
+        };
+        self.apply(cmd, None, cx);
+    }
+
+    pub fn begin_edit(&mut self, target: EditTarget, cx: &mut Context<Self>) {
+        let buffer = match &target {
+            EditTarget::Number(f) => trim_num(self.field_value(f)),
+            EditTarget::Text { node, param } => self
+                .project
+                .nodes
+                .get(node)
+                .and_then(|n| n.param_at(param, 0.0))
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+            EditTarget::Rename(id) => self.project.nodes.get(id).map(|n| n.name.clone()).unwrap_or_default(),
+        };
+        self.edit = Some(TextEdit { target, buffer });
+        cx.notify();
+    }
+
+    fn commit_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.edit.take() else { return };
+        match edit.target {
+            EditTarget::Number(f) => match edit.buffer.trim().parse::<f64>() {
+                Ok(x) => self.set_field(&f, x, None, cx),
+                Err(_) => self.flash(format!("{:?} is not a number", edit.buffer), cx),
+            },
+            EditTarget::Text { node, param } => {
+                self.apply(Command::SetParam { node, param, value: Param::Static(Value::String(edit.buffer)) }, None, cx);
+            }
+            EditTarget::Rename(node) => {
+                self.apply(Command::RenameNode { node, name: edit.buffer }, None, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // ---- input ------------------------------------------------------------
+
+    pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let cmd = ks.modifiers.platform || ks.modifiers.control;
+        if let Some(edit) = &mut self.edit {
+            match ks.key.as_str() {
+                "enter" => self.commit_edit(cx),
+                "escape" => self.edit = None,
+                "backspace" => {
+                    edit.buffer.pop();
+                }
+                _ if cmd => {}
+                _ => {
+                    if let Some(c) = &ks.key_char {
+                        edit.buffer.push_str(c);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self.palette.is_some() {
+            crate::palette::on_key(self, ev, window, cx);
+            return;
+        }
+        match (cmd, ks.modifiers.shift, ks.key.as_str()) {
+            (true, false, "z") => self.undo(cx),
+            (true, true, "z") => self.redo(cx),
+            (true, _, "s") => self.save(cx),
+            (true, _, "k") | (true, _, "p") => {
+                self.palette = Some(Palette::default());
+                cx.notify();
+            }
+            (true, _, "d") => self.duplicate_selection(cx),
+            (true, _, "a") => {
+                self.selection = self.project.nodes.keys().cloned().collect();
+                cx.notify();
+            }
+            (false, _, "backspace" | "delete") => self.delete_selection(cx),
+            (false, _, "space") => {
+                if !ev.is_held {
+                    self.space_held = true;
+                    self.space_used = false;
+                }
+            }
+            (false, _, "tab") => {
+                self.mode = match self.mode {
+                    ViewMode::Graph => ViewMode::Split,
+                    ViewMode::Split => ViewMode::Viewer,
+                    ViewMode::Viewer => ViewMode::Graph,
+                };
+                cx.notify();
+            }
+            (false, _, "f") => {
+                self.fit_pending = true;
+                cx.notify();
+            }
+            (false, _, "1") => self.view_selected(cx),
+            (false, _, "left") => self.set_frame(self.frame - 1, cx),
+            (false, _, "right") => self.set_frame(self.frame + 1, cx),
+            (false, _, "home") => self.set_frame(0, cx),
+            (false, _, "escape") => {
+                self.selection.clear();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" && self.edit.is_none() && self.palette.is_none() {
+            if self.space_held && !self.space_used {
+                self.toggle_play(cx);
+            }
+            self.space_held = false;
+        }
+    }
+
+    pub fn space_pan(&mut self) -> bool {
+        if self.space_held {
+            self.space_used = true;
+        }
+        self.space_held
+    }
+
+    pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match &mut self.drag {
+            Drag::None => return,
+            Drag::Pan { start, pan0 } => {
+                self.pan = point(pan0.x + f32::from(ev.position.x - start.x), pan0.y + f32::from(ev.position.y - start.y));
+            }
+            Drag::MoveNodes { start, origins, key, moved } => {
+                let dx = f32::from(ev.position.x - start.x) / self.zoom;
+                let dy = f32::from(ev.position.y - start.y) / self.zoom;
+                if !*moved && dx.abs() + dy.abs() < 2.0 {
+                    return;
+                }
+                *moved = true;
+                let snap = |v: f32| (v / 10.0).round() * 10.0;
+                let commands = origins
+                    .iter()
+                    .map(|(id, p)| Command::MoveNode { node: id.clone(), position: [snap(p[0] + dx), snap(p[1] + dy)] })
+                    .collect();
+                let key = key.clone();
+                self.apply(Command::Batch { commands }, Some(key), cx);
+            }
+            Drag::Connect { mouse, .. } => *mouse = ev.position,
+            Drag::Marquee { now, .. } => *now = ev.position,
+            Drag::Scrub { field, start_x, start, step, key, moved } => {
+                let dx = f32::from(ev.position.x) - *start_x;
+                if !*moved && dx.abs() < 3.0 {
+                    return;
+                }
+                *moved = true;
+                let fine = if ev.modifiers.alt { 0.1 } else if ev.modifiers.shift { 10.0 } else { 1.0 };
+                let x = *start + dx as f64 * *step * fine;
+                let (field, key) = (field.clone(), key.clone());
+                self.interacting = true;
+                self.set_field(&field, x, Some(key), cx);
+            }
+            Drag::Playhead => {
+                let f = crate::timeline::frame_at(self, ev.position.x);
+                self.set_frame(f, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let drag = std::mem::take(&mut self.drag);
+        match drag {
+            Drag::Marquee { start, now, additive } => crate::graph::finish_marquee(self, start, now, additive),
+            Drag::Scrub { field, moved: false, .. } => self.begin_edit(EditTarget::Number(field), cx),
+            Drag::Connect { from, .. } => {
+                // Dropped on empty canvas: nothing. Drops on ports and nodes
+                // are handled (and the drag cleared) by those elements first.
+                let _ = (from, ev);
+            }
+            _ => {}
+        }
+        if self.interacting {
+            self.interacting = false;
+            self.request_render();
+        }
+        cx.notify();
+    }
+}
+
+pub fn setting_value(p: &Project, name: &str) -> f64 {
+    match name {
+        "width" => p.settings.width as f64,
+        "height" => p.settings.height as f64,
+        "duration" => p.settings.duration as f64,
+        _ => 0.0,
+    }
+}
+
+pub fn trim_num(x: f64) -> String {
+    let s = format!("{x:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_worker(window, cx);
+        self.tick_playback(window, cx);
+        if self.status.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5)) {
+            self.status = None;
+        }
+
+        let canvas_area = match self.mode {
+            ViewMode::Graph => div().flex_1().flex().child(crate::graph::render(self, window, cx)),
+            ViewMode::Viewer => div().flex_1().flex().child(crate::viewer::render(self, cx)),
+            ViewMode::Split => div()
+                .flex_1()
+                .flex()
+                .child(div().flex_1().flex().border_r_1().border_color(theme::border()).child(crate::graph::render(self, window, cx)))
+                .child(div().flex_1().flex().child(crate::viewer::render(self, cx))),
+        };
+
+        div()
+            .id("workspace")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::bg())
+            .text_color(theme::text())
+            .text_size(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .min_h_0()
+                    .child(crate::panels::left(self, cx))
+                    .child(div().flex_1().flex().flex_col().relative().min_w_0().child(canvas_area).child(crate::toolbar::render(self, cx)))
+                    .child(crate::inspector::render(self, cx)),
+            )
+            .child(crate::timeline::render(self, cx))
+            .children(crate::palette::render(self, cx))
+            .children(self.status.as_ref().map(|(msg, _)| {
+                div()
+                    .absolute()
+                    .bottom(px(theme::TIMELINE_H + 12.0))
+                    .left(px(theme::LEFT_W + 12.0))
+                    .max_w(px(640.0))
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(theme::raised())
+                    .border_1()
+                    .border_color(theme::border())
+                    .child(msg.clone())
+            }))
+    }
+}

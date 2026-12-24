@@ -1,0 +1,9 @@
+{
+  "kind": "viewer",
+  "label": "Viewer",
+  "category": "Output",
+  "doc": "Shows its input in the viewer panel. Press 1 in the graph to connect the selected node to it.",
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

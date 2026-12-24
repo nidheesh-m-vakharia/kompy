@@ -2882,13 +2882,16 @@ name = "kompy-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crossbeam-channel",
  "env_logger",
+ "futures",
  "gpui-ce",
  "gpui_ce_platform",
  "gpui_ce_wgpu",
  "kompy-core",
  "kompy-render",
  "log",
+ "parking_lot",
  "wgpu",
 ]
 
