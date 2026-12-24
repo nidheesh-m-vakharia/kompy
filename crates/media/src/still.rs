@@ -70,3 +70,15 @@ pub fn read_image(path: &Path) -> Result<(Pixels, Transfer)> {
     let rgba = img.to_rgba32f();
     Ok((Pixels { width: rgba.width(), height: rgba.height(), data: rgba.into_raw() }, transfer))
 }
+
+/// File extensions Kompy reads as still images.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "webp", "gif", "bmp", "exr"];
+
+pub fn is_image(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Pixel size of an image file, read from its header.
+pub fn dimensions(path: &Path) -> Result<(u32, u32)> {
+    image::image_dimensions(path).with_context(|| format!("reading size of {}", path.display()))
+}

@@ -25,12 +25,12 @@ pub fn render(ws: &mut Workspace, _cx: &mut Context<Workspace>) -> impl IntoElem
         .relative()
         .flex_1()
         .overflow_hidden()
-        .bg(gpui::rgb(0x090c10))
+        .bg(theme::gray(1))
         .p_4()
         .children(image)
         .when(empty, |d| {
             d.flex().items_center().justify_center().child(
-                div().text_color(theme::muted()).child("Empty project. Press Cmd-K to add a node."),
+                div().flex().flex_col().items_center().gap_2().text_color(theme::gray(10)).child(theme::icon("image", 28.0, theme::gray(8))).child("Drop images here, or press Cmd-K to add a node"),
             )
         })
         .child(
@@ -50,9 +50,12 @@ pub fn render(ws: &mut Workspace, _cx: &mut Context<Workspace>) -> impl IntoElem
                 .right(px(10.0))
                 .p_2()
                 .rounded_md()
-                .bg(gpui::rgba(0xf8514933))
+                .flex()
+                .gap_2()
+                .bg(theme::gray(3))
                 .border_1()
-                .border_color(theme::danger())
+                .border_color(theme::gray(7))
+                .child(theme::icon("warning", 14.0, theme::gray(12)))
                 .child(e)
         }))
 }

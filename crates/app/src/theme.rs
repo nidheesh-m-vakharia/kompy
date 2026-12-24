@@ -1,58 +1,67 @@
-//! Colors (GitHub Dark Default palette) and sizes.
+//! Grayscale theme: Radix Colors "gray" dark scale (v3), and Raycast icons.
+//! Steps follow Radix usage: 1-2 backgrounds, 3-5 component backgrounds,
+//! 6-8 borders, 9-10 solid, 11 low-contrast text, 12 high-contrast text.
 
-use gpui::{Rgba, rgb};
+use gpui::{Rgba, Svg, prelude::*, px, rgb, svg};
 
-pub fn bg() -> Rgba {
-    rgb(0x0d1117)
+pub fn gray(step: u8) -> Rgba {
+    rgb(match step {
+        1 => 0x111111,
+        2 => 0x191919,
+        3 => 0x222222,
+        4 => 0x2a2a2a,
+        5 => 0x313131,
+        6 => 0x3a3a3a,
+        7 => 0x484848,
+        8 => 0x606060,
+        9 => 0x6e6e6e,
+        10 => 0x7b7b7b,
+        11 => 0xb4b4b4,
+        _ => 0xeeeeee,
+    })
 }
-pub fn panel() -> Rgba {
-    rgb(0x161b22)
-}
-pub fn raised() -> Rgba {
-    rgb(0x21262d)
+
+pub fn app_bg() -> Rgba {
+    gray(1)
 }
 pub fn border() -> Rgba {
-    rgb(0x30363d)
-}
-pub fn text() -> Rgba {
-    rgb(0xe6edf3)
-}
-pub fn muted() -> Rgba {
-    rgb(0x8b949e)
-}
-pub fn accent() -> Rgba {
-    rgb(0x2f81f7)
-}
-pub fn agent() -> Rgba {
-    rgb(0xa371f7)
-}
-pub fn danger() -> Rgba {
-    rgb(0xf85149)
-}
-pub fn key() -> Rgba {
-    rgb(0xd29922)
+    gray(6)
 }
 pub fn wire() -> Rgba {
-    rgb(0x6e7681)
+    gray(8)
+}
+pub fn muted() -> Rgba {
+    gray(11)
+}
+pub fn text() -> Rgba {
+    gray(12)
 }
 
-/// Header color per node category, so the graph reads at a glance.
-pub fn category(cat: &str) -> Rgba {
-    match cat {
-        "Input" => rgb(0x1f6feb),
-        "Filter" => rgb(0x8957e5),
-        "Composite" => rgb(0x238636),
-        "Color" => rgb(0xbf8700),
-        "Mask" => rgb(0x6e7681),
-        "Transform" => rgb(0x1b7c83),
-        "Output" => rgb(0xda3633),
-        _ => rgb(0x30363d),
+/// A Raycast icon from the embedded set, tinted with `color`.
+pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
+    svg().path(format!("icons/{name}.svg")).size(px(size)).flex_none().text_color(color)
+}
+
+/// Icon for a node kind (library, graph headers, layers, timeline).
+pub fn kind_icon(kind: &str) -> &'static str {
+    match kind {
+        "image" => "image",
+        "video" => "video",
+        "solid" => "solid",
+        "text" => "text",
+        "blur" | "glow" | "sharpen" => "droplets",
+        "merge" => "layers",
+        "viewer" => "eye",
+        "crop" => "crop",
+        "export" => "download",
+        k if k.contains("mask") => "mask",
+        _ => "wand",
     }
 }
 
-pub const LEFT_W: f32 = 220.0;
-pub const RIGHT_W: f32 = 300.0;
-pub const TIMELINE_H: f32 = 150.0;
-pub const NODE_W: f32 = 180.0;
-pub const HEADER_H: f32 = 28.0;
+pub const LEFT_W: f32 = 232.0;
+pub const RIGHT_W: f32 = 296.0;
+pub const TIMELINE_H: f32 = 210.0;
+pub const NODE_W: f32 = 172.0;
+pub const HEADER_H: f32 = 30.0;
 pub const PORT_ROW: f32 = 22.0;

@@ -38,6 +38,15 @@ pub enum Drag {
     Marquee { start: Point<Pixels>, now: Point<Pixels>, additive: bool },
     Scrub { field: Field, start_x: f32, start: f64, step: f64, key: String, moved: bool },
     Playhead,
+    /// Timeline bar: trim an edge or slide the whole range.
+    Trim { node: NodeId, edge: TrimEdge, start_x: f32, orig: kompy_core::TimeRange, key: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimEdge {
+    Start,
+    End,
+    Move,
 }
 
 /// One editable number: a component of a node param (or a project setting).
@@ -449,6 +458,78 @@ impl Workspace {
         }
     }
 
+    /// Opens a file picker and imports the chosen images.
+    pub fn import_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            match rx.await {
+                Ok(Ok(Some(paths))) => {
+                    let _ = this.update(cx, |ws, cx| ws.import_files(paths, cx));
+                }
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |ws, cx| ws.flash(format!("File dialog failed: {e}"), cx));
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
+    /// Adds an image node per file, as one undo step. Paths are stored
+    /// relative to the project folder. Importing into an empty project sets
+    /// the project size to the first image's size.
+    pub fn import_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let (images, skipped): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| kompy_media::still::is_image(p));
+        if !skipped.is_empty() {
+            let names: Vec<_> = skipped.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect();
+            self.flash(
+                format!("Skipped {} (supported images: {})", names.join(", "), kompy_media::still::IMAGE_EXTENSIONS.join(", ")),
+                cx,
+            );
+        }
+        if images.is_empty() {
+            return;
+        }
+        let dir = self.dir();
+        let mut commands = Vec::new();
+        if self.project.nodes.is_empty()
+            && let Ok((w, h)) = kompy_media::still::dimensions(&images[0])
+        {
+            let mut settings = self.project.settings.clone();
+            settings.width = w;
+            settings.height = h;
+            commands.push(Command::SetSettings { settings });
+        }
+        let x0 = self.project.nodes.values().map(|n| n.position[0]).fold(f32::NEG_INFINITY, f32::max);
+        let x0 = if x0.is_finite() { x0 + 220.0 } else { 0.0 };
+        for (i, path) in images.iter().enumerate() {
+            let stored = match &dir {
+                Some(d) => kompy_core::file::relative_to(path, d),
+                None => path.clone(),
+            };
+            let name = path.file_stem().map(|s| s.to_string_lossy().to_string());
+            commands.push(Command::AddNode {
+                kind: "image".into(),
+                id: None,
+                name: name.filter(|n| !self.project.nodes.values().any(|x| x.name == *n)),
+                position: Some([x0 + i as f32 * 200.0, 0.0]),
+                params: [("file".to_string(), Param::Static(Value::String(stored.to_string_lossy().into())))].into(),
+                inputs: Default::default(),
+            });
+        }
+        if let Some(created) = self.apply(Command::Batch { commands }, None, cx) {
+            self.flash(format!("Imported {} image(s)", created.len()), cx);
+            self.selection = created.into_iter().collect();
+            self.fit_pending = true;
+            self.request_render();
+        }
+    }
+
     // ---- value editing -------------------------------------------------
 
     /// Current numeric value of a field at the current frame.
@@ -689,6 +770,25 @@ impl Workspace {
                 let f = crate::timeline::frame_at(self, ev.position.x);
                 self.set_frame(f, cx);
             }
+            Drag::Trim { node, edge, start_x, orig, key } => {
+                let width = f32::from(self.ruler_bounds.get().size.width).max(1.0);
+                let dur = self.project.settings.duration as i64;
+                let df = ((f32::from(ev.position.x) - *start_x) / width * dur as f32).round() as i64;
+                let mut t = *orig;
+                match edge {
+                    TrimEdge::Start => t.start = (orig.start + df).min(orig.end - 1),
+                    TrimEdge::End => t.end = (orig.end + df).max(orig.start + 1),
+                    TrimEdge::Move => {
+                        t.start += df;
+                        t.end += df;
+                        t.offset += df;
+                    }
+                }
+                let (node, key) = (node.clone(), key.clone());
+                if t != *orig || df == 0 {
+                    self.apply(Command::SetTimeRange { node, time: Some(t) }, Some(key), cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -742,7 +842,7 @@ impl Render for Workspace {
             ViewMode::Split => div()
                 .flex_1()
                 .flex()
-                .child(div().flex_1().flex().border_r_1().border_color(theme::border()).child(crate::graph::render(self, window, cx)))
+                .child(div().flex_1().flex().border_r_1().border_color(theme::gray(4)).child(crate::graph::render(self, window, cx)))
                 .child(div().flex_1().flex().child(crate::viewer::render(self, cx))),
         };
 
@@ -754,12 +854,14 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_drop(cx.listener(|ws, paths: &gpui::ExternalPaths, _, cx| ws.import_files(paths.paths().to_vec(), cx)))
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::bg())
+            .bg(theme::app_bg())
             .text_color(theme::text())
             .text_size(px(12.0))
+            .child(crate::panels::titlebar(self, cx))
             .child(
                 div()
                     .flex_1()
@@ -774,15 +876,20 @@ impl Render for Workspace {
             .children(self.status.as_ref().map(|(msg, _)| {
                 div()
                     .absolute()
-                    .bottom(px(theme::TIMELINE_H + 12.0))
+                    .top(px(12.0))
                     .left(px(theme::LEFT_W + 12.0))
-                    .max_w(px(640.0))
+                    .max_w(px(560.0))
                     .px_3()
                     .py_2()
-                    .rounded_md()
-                    .bg(theme::raised())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .bg(theme::gray(3))
                     .border_1()
                     .border_color(theme::border())
+                    .shadow_lg()
+                    .child(theme::icon("warning", 14.0, theme::muted()))
                     .child(msg.clone())
             }))
     }

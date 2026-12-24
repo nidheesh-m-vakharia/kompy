@@ -104,7 +104,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<impl In
             .py_1()
             .rounded_md()
             .cursor_pointer()
-            .when(i == p.index, |d| d.bg(theme::accent()))
+            .when(i == p.index, |d| d.bg(theme::gray(5)))
             .child(label)
             .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| run(ws, action.clone(), cx)))
     });
@@ -117,7 +117,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<impl In
             .flex()
             .justify_center()
             .pt(px(90.0))
-            .bg(gpui::rgba(0x01040966))
+            .bg(gpui::rgba(0x00000080))
             .child(
                 div()
                     .w(px(520.0))
@@ -127,17 +127,26 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<impl In
                     .gap_1()
                     .p_2()
                     .rounded_lg()
-                    .bg(theme::panel())
+                    .bg(theme::gray(2))
                     .border_1()
-                    .border_color(theme::border())
+                    .border_color(theme::gray(6))
                     .shadow_lg()
                     .child(
                         div()
                             .px_3()
                             .py_2()
-                            .rounded_md()
-                            .bg(theme::raised())
-                            .child(if p.query.is_empty() { "Type a command or node name...".to_string() } else { format!("{}|", p.query) }),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(theme::gray(5))
+                            .mb_1()
+                            .child(theme::icon("search", 14.0, theme::gray(10)))
+                            .child(if p.query.is_empty() {
+                                div().text_color(theme::gray(9)).child("Search commands and nodes")
+                            } else {
+                                div().child(format!("{}|", p.query))
+                            }),
                     )
                     .children(items),
             ),

@@ -21,3 +21,4 @@ crossbeam-channel.workspace = true
 parking_lot.workspace = true
 kompy-core.workspace = true
 kompy-render.workspace = true
+kompy-media.workspace = true

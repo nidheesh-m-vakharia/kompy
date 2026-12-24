@@ -2889,6 +2889,7 @@ dependencies = [
  "gpui_ce_platform",
  "gpui_ce_wgpu",
  "kompy-core",
+ "kompy-media",
  "kompy-render",
  "log",
  "parking_lot",

@@ -1,5 +1,6 @@
 //! Kompy desktop app.
 
+mod assets;
 mod graph;
 mod inspector;
 mod palette;
@@ -42,10 +43,18 @@ fn main() {
     }
     .into_shared();
 
-    gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(assets::Assets).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("Kompy".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
+                }),
+                ..Default::default()
+            },
             |window, cx| cx.new(|cx| workspace::Workspace::new(session, window, cx)),
         )
         .unwrap();

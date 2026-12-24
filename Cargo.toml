@@ -29,7 +29,7 @@ crossbeam-channel = "0.5"
 parking_lot = "0.12"
 tempfile = "3"
 half = "2"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif", "bmp", "exr"] }
 
 kompy-core = { path = "crates/core" }
 kompy-render = { path = "crates/render" }

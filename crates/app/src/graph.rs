@@ -135,25 +135,25 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
                 while y < f32::from(bounds.size.height) {
                     let mut x = ox;
                     while x < f32::from(bounds.size.width) {
-                        window.paint_quad(gpui::PaintQuad::new(Bounds::new(point(bounds.origin.x + px(x), bounds.origin.y + px(y)), size(px(1.5), px(1.5)))).background(theme::raised()));
+                        window.paint_quad(gpui::PaintQuad::new(Bounds::new(point(bounds.origin.x + px(x), bounds.origin.y + px(y)), size(px(1.5), px(1.5)))).background(theme::gray(4)));
                         x += step;
                     }
                     y += step;
                 }
             }
             for (a, c, sel) in &wires {
-                if let Some(p) = wire(*a, *c, bounds.origin, if *sel { 2.5 } else { 1.75 }) {
-                    window.paint_path(p, if *sel { theme::accent() } else { theme::wire() });
+                if let Some(p) = wire(*a, *c, bounds.origin, if *sel { 2.0 } else { 1.5 }) {
+                    window.paint_path(p, if *sel { theme::gray(11) } else { theme::wire() });
                 }
             }
             if let Some((a, c)) = pending
                 && let Some(p) = wire(a, c, bounds.origin, 2.0)
             {
-                window.paint_path(p, theme::accent());
+                window.paint_path(p, theme::text());
             }
             if let Some((s, n)) = marquee {
                 let r = Bounds::from_corners(point(s.x.min(n.x), s.y.min(n.y)), point(s.x.max(n.x), s.y.max(n.y)));
-                window.paint_quad(gpui::PaintQuad::new(r).background(gpui::rgba(0x2f81f722)).border_widths(px(1.0)).border_color(theme::accent()));
+                window.paint_quad(gpui::PaintQuad::new(r).background(gpui::rgba(0xeeeeee14)).border_widths(px(1.0)).border_color(theme::text()));
             }
         },
     )
@@ -177,7 +177,7 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
         .relative()
         .flex_1()
         .overflow_hidden()
-        .bg(theme::bg())
+        .bg(theme::app_bg())
         .child(layer)
         .children(nodes)
         .on_mouse_down(
@@ -229,7 +229,8 @@ fn node_view(
     let z = ws.zoom;
     let selected = ws.selection.contains(&n.id);
     let agent = ws.session.lock().last_actor_of(&n.id).is_some_and(|a| a.is_agent());
-    let header = theme::category(spec.map_or("", |s| s.category.as_str()));
+    let icon_name = theme::kind_icon(&n.kind);
+    let kind_label = spec.map(|s| s.label.clone()).unwrap_or_else(|| n.kind.clone());
     let id = n.id.clone();
     let show_text = z > 0.35;
 
@@ -253,9 +254,9 @@ fn node_view(
                         div()
                             .size(px(12.0 * z))
                             .rounded_full()
-                            .border_2()
-                            .border_color(theme::wire())
-                            .bg(if connected.is_some() { theme::wire() } else { theme::panel() }),
+                            .border(px(1.5 * z))
+                            .border_color(if connected.is_some() { theme::gray(11) } else { theme::gray(8) })
+                            .bg(if connected.is_some() { theme::gray(11) } else { theme::gray(2) }),
                     )
                     .when(show_text, |d| d.child(div().text_color(theme::muted()).child(port.label.clone())))
                     // Dragging off a connected input detaches the wire and carries it.
@@ -295,28 +296,30 @@ fn node_view(
         .top(px(p.y))
         .w(px(NODE_W * z))
         .h(px(h * z))
-        .rounded(px(6.0 * z))
-        .bg(theme::panel())
-        .border(px(if selected { 2.0 } else { 1.0 }))
-        .border_color(if selected { theme::accent() } else { theme::border() })
+        .rounded(px(8.0 * z))
+        .bg(theme::gray(3))
+        .border(px(if selected { 1.5 } else { 1.0 }))
+        .border_color(if selected { theme::gray(12) } else { theme::gray(6) })
+        .when(n.bypass, |d| d.opacity(0.45))
         .text_size(px(12.0 * z))
-        .shadow_md()
+        .shadow_lg()
         .child(
             div()
                 .h(px(HEADER_H * z))
-                .px(px(8.0 * z))
+                .px(px(10.0 * z))
                 .flex()
                 .items_center()
-                .gap(px(6.0 * z))
-                .rounded_t(px(5.0 * z))
-                .bg(header)
-                .when(n.bypass, |d| d.opacity(0.4))
+                .gap(px(7.0 * z))
+                .rounded_t(px(7.0 * z))
+                .border_b_1()
+                .border_color(theme::gray(5))
+                .cursor_grab()
+                .child(theme::icon(icon_name, 14.0 * z, theme::gray(11)))
                 .when(show_text, |d| {
-                    d.child(div().flex_1().overflow_hidden().whitespace_nowrap().child(n.name.clone()))
-                        .when(agent, |d| {
-                            d.child(div().px(px(4.0 * z)).rounded(px(3.0 * z)).bg(theme::agent()).text_size(px(10.0 * z)).child("AI"))
-                        })
+                    d.child(div().flex_1().overflow_hidden().whitespace_nowrap().font_weight(gpui::FontWeight::MEDIUM).child(n.name.clone()))
+                        .when(agent, |d| d.child(theme::icon("stars", 13.0 * z, theme::gray(12))))
                 })
+                .when(!show_text, |d| d.child(div().flex_1()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
@@ -344,18 +347,28 @@ fn node_view(
                 ),
         )
         .children(ports)
+        .when(show_text && spec.is_none_or(|s| s.inputs.is_empty()), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(10.0 * z))
+                    .top(px((HEADER_H + 3.0) * z))
+                    .text_color(theme::gray(10))
+                    .child(kind_label.clone()),
+            )
+        })
         .child(
             // Output port.
             div()
                 .id(gpui::SharedString::from(format!("out-{}", n.id)))
                 .absolute()
-                .right(px(-7.0 * z))
-                .top(px((HEADER_H / 2.0 - 7.0) * z))
-                .size(px(14.0 * z))
+                .right(px(-6.0 * z))
+                .top(px((HEADER_H / 2.0 - 6.0) * z))
+                .size(px(12.0 * z))
                 .rounded_full()
-                .bg(theme::text())
-                .border_2()
-                .border_color(theme::bg())
+                .bg(theme::gray(12))
+                .border(px(2.0 * z))
+                .border_color(theme::gray(3))
                 .cursor_crosshair()
                 .on_mouse_down(
                     MouseButton::Left,

@@ -105,3 +105,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     }
     Ok(())
 }
+
+/// `path` relative to `dir` (with `..` steps if needed), for storing media
+/// references. Falls back to the absolute path if they share no root.
+pub fn relative_to(path: &Path, dir: &Path) -> PathBuf {
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (path, dir) = (canon(path), canon(dir));
+    let a: Vec<_> = path.components().collect();
+    let b: Vec<_> = dir.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if common == 0 {
+        return path;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..b.len() {
+        out.push("..");
+    }
+    for c in &a[common..] {
+        out.push(c);
+    }
+    out
+}

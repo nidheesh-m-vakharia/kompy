@@ -14,7 +14,7 @@ fn row(label: impl Into<gpui::SharedString>) -> gpui::Div {
         .gap_2()
         .px_3()
         .py(px(3.0))
-        .child(div().w(px(84.0)).flex_none().text_color(theme::muted()).overflow_hidden().whitespace_nowrap().child(label.into()))
+        .child(div().w(px(84.0)).flex_none().text_color(theme::gray(10)).overflow_hidden().whitespace_nowrap().child(label.into()))
 }
 
 /// A Figma-style number field: drag horizontally to scrub (shift = coarse,
@@ -39,9 +39,9 @@ fn number(ws: &Workspace, field: Field, label: Option<&str>, cx: &mut Context<Wo
         .px_2()
         .h(px(24.0))
         .rounded_md()
-        .bg(theme::raised())
+        .bg(theme::gray(3))
         .border_1()
-        .border_color(if editing { theme::accent() } else { theme::raised() })
+        .border_color(if editing { theme::gray(8) } else { theme::gray(3) })
         .cursor_ew_resize()
         .children(label.map(|l| div().text_color(theme::muted()).child(l.to_string())))
         .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(text))
@@ -77,8 +77,8 @@ fn key_button(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Works
         .flex_none()
         .text_center()
         .cursor_pointer()
-        .text_color(if animated { theme::key() } else { theme::border() })
-        .hover_style(|d| d.text_color(theme::key()))
+        .text_color(if animated { theme::gray(12) } else { theme::gray(7) })
+        .hover_style(|d| d.text_color(theme::gray(11)))
         .child(if on_key { "\u{25C6}" } else { "\u{25C7}" })
         .on_mouse_down(
             MouseButton::Left,
@@ -116,7 +116,7 @@ fn param_row(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Worksp
             return div()
                 .flex()
                 .flex_col()
-                .child(r.child(div().size(px(20.0)).rounded_sm().border_1().border_color(theme::border()).bg(gpui::rgba(swatch))).child(div().flex_1()).child(key_button(ws, n, spec, cx)))
+                .child(r.child(div().size(px(20.0)).rounded_sm().border_1().border_color(theme::gray(4)).bg(gpui::rgba(swatch))).child(div().flex_1()).child(key_button(ws, n, spec, cx)))
                 .child(
                     div()
                         .flex()
@@ -141,8 +141,8 @@ fn param_row(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Worksp
                     .h(px(18.0))
                     .rounded_full()
                     .cursor_pointer()
-                    .bg(if on { theme::accent() } else { theme::raised() })
-                    .child(div().size(px(14.0)).m(px(2.0)).rounded_full().bg(theme::text()).when(on, |d| d.ml(px(16.0))))
+                    .bg(if on { theme::gray(11) } else { theme::gray(5) })
+                    .child(div().size(px(14.0)).m(px(2.0)).rounded_full().bg(if on { theme::gray(1) } else { theme::gray(11) }).when(on, |d| d.ml(px(16.0))))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |ws, _, _, cx| {
@@ -162,7 +162,7 @@ fn param_row(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Worksp
                     .py(px(2.0))
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(if active { theme::accent() } else { theme::raised() })
+                    .bg(if active { theme::gray(6) } else { theme::gray(3) })
                     .child(o.replace('_', " "))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -183,7 +183,7 @@ fn param_row(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Worksp
                         .px_2()
                         .py(px(2.0))
                         .rounded_md()
-                        .bg(theme::raised())
+                        .bg(theme::gray(3))
                         .cursor_pointer()
                         .child("Choose")
                         .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| choose_file(ws, node.clone(), name.clone(), cx))),
@@ -200,9 +200,9 @@ fn param_row(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Worksp
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(theme::raised())
+                    .bg(theme::gray(3))
                     .border_1()
-                    .border_color(if editing { theme::accent() } else { theme::raised() })
+                    .border_color(if editing { theme::gray(8) } else { theme::gray(3) })
                     .cursor_text()
                     .child(text)
                     .on_mouse_down(
@@ -253,7 +253,17 @@ fn choose_file(_ws: &mut Workspace, node: String, param: String, cx: &mut Contex
 pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     let catalog = ws.session.lock().catalog().clone();
     let mut body: Vec<AnyElement> = Vec::new();
-    let heading = |s: &str| div().px_3().pt_3().pb_1().text_size(px(11.0)).text_color(theme::muted()).child(s.to_uppercase()).into_any_element();
+    let heading = |s: &str| {
+        div()
+            .px_3()
+            .pt_4()
+            .pb_1()
+            .text_size(px(11.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme::gray(10))
+            .child(s.to_string())
+            .into_any_element()
+    };
 
     match ws.selection.len() {
         1 => {
@@ -273,8 +283,8 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         .items_center()
                         .gap_2()
                         .border_b_1()
-                        .border_color(theme::border())
-                        .child(div().size(px(10.0)).rounded_sm().bg(theme::category(&spec.category)))
+                        .border_color(theme::gray(4))
+                        .child(theme::icon(theme::kind_icon(&n.kind), 16.0, theme::gray(11)))
                         .child(
                             div()
                                 .id("rename")
@@ -293,7 +303,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                                 .px_2()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .bg(if n.bypass { theme::key() } else { theme::raised() })
+                                .bg(if n.bypass { theme::gray(7) } else { theme::gray(3) })
                                 .child("Bypass")
                                 .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| {
                                     let b = ws.project.nodes.get(&bypass_id).is_some_and(|n| n.bypass);
@@ -302,7 +312,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         )
                         .into_any_element(),
                 );
-                body.push(div().px_3().pt_2().text_color(theme::muted()).child(format!("{} - {}", spec.label, spec.doc)).into_any_element());
+                body.push(div().px_3().pt_2().text_color(theme::gray(10)).line_height(px(17.0)).child(spec.doc.clone()).into_any_element());
                 if !spec.params.is_empty() {
                     body.push(heading("Parameters"));
                 }
@@ -336,7 +346,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         .py(px(2.0))
                         .flex()
                         .gap_2()
-                        .child(div().w(px(44.0)).text_color(if agent { theme::agent() } else { theme::muted() }).child(match &item.actor {
+                        .child(div().w(px(44.0)).text_color(if agent { theme::gray(12) } else { theme::gray(9) }).child(match &item.actor {
                             kompy_core::Actor::User => "You".to_string(),
                             kompy_core::Actor::Agent(n) => n.clone(),
                         }))
@@ -357,9 +367,9 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
         .flex_none()
         .flex()
         .flex_col()
-        .bg(theme::panel())
+        .bg(theme::gray(2))
         .border_l_1()
-        .border_color(theme::border())
+        .border_color(theme::gray(4))
         .overflow_y_scroll()
         .pb_4()
         .children(body)

@@ -243,3 +243,15 @@ fn subscribers_see_agent_edits() {
     assert_eq!(evs[1].touched, vec!["a".to_string()]);
     assert_eq!(s.last_actor_of("a"), Some(&Actor::Agent("claude".into())));
 }
+
+#[test]
+fn media_paths_are_stored_relative() {
+    let root = tempfile::tempdir().unwrap();
+    let proj = root.path().join("a/proj.kompy");
+    std::fs::create_dir_all(proj.join("media")).unwrap();
+    std::fs::create_dir_all(root.path().join("b")).unwrap();
+    std::fs::write(proj.join("media/x.png"), b"").unwrap();
+    std::fs::write(root.path().join("b/y.png"), b"").unwrap();
+    assert_eq!(file::relative_to(&proj.join("media/x.png"), &proj), std::path::Path::new("media/x.png"));
+    assert_eq!(file::relative_to(&root.path().join("b/y.png"), &proj), std::path::Path::new("../../b/y.png"));
+}
