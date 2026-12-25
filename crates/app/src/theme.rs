@@ -24,9 +24,6 @@ pub fn gray(step: u8) -> Rgba {
 pub fn app_bg() -> Rgba {
     gray(1)
 }
-pub fn border() -> Rgba {
-    gray(6)
-}
 pub fn wire() -> Rgba {
     gray(8)
 }
@@ -39,7 +36,12 @@ pub fn text() -> Rgba {
 
 /// A Raycast icon from the embedded set, tinted with `color`.
 pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
-    svg().path(format!("icons/{name}.svg")).size(px(size)).flex_none().text_color(color)
+    svg().path(format!("icons/rc/{name}.svg")).size(px(size)).flex_none().text_color(color)
+}
+
+/// A component-library icon for a Raycast icon name.
+pub fn ricon(name: &str) -> gpui_component::Icon {
+    gpui_component::Icon::empty().path(format!("icons/rc/{name}.svg"))
 }
 
 /// Icon for a node kind (library, graph headers, layers, timeline).
@@ -61,7 +63,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
 
 pub const LEFT_W: f32 = 232.0;
 pub const RIGHT_W: f32 = 296.0;
-pub const TIMELINE_H: f32 = 210.0;
+pub const TIMELINE_H: f32 = 220.0;
 pub const NODE_W: f32 = 172.0;
 pub const HEADER_H: f32 = 30.0;
 pub const PORT_ROW: f32 = 22.0;

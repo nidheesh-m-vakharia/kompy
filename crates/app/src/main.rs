@@ -1,5 +1,6 @@
 //! Kompy desktop app.
 
+mod actions;
 mod assets;
 mod graph;
 mod inspector;
@@ -16,7 +17,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui_component::{Root, Theme, ThemeRegistry, TitleBar};
 use kompy_core::Session;
+
+/// Loads the grayscale (Radix gray) theme into the component library.
+fn apply_theme(cx: &mut App) {
+    let registry = ThemeRegistry::global_mut(cx);
+    if let Err(e) = registry.load_themes_from_str(include_str!("../assets/theme.json")) {
+        log::error!("theme failed to load: {e:#}");
+        return;
+    }
+    let config = ThemeRegistry::global(cx).themes().get("Kompy Gray").cloned();
+    if let Some(config) = config {
+        let theme = Theme::global_mut(cx);
+        theme.apply_config(&config);
+        theme.font_size = px(13.0);
+        theme.radius = px(6.0);
+        theme.radius_lg = px(8.0);
+    }
+}
 
 fn main() {
     env_logger::init();
@@ -38,26 +57,26 @@ fn main() {
             }
         },
         // A folder that does not exist yet becomes the save location.
-        Some(d) => kompy_core::Session::with_project(catalog, Default::default(), Some(d.clone())),
+        Some(d) => Session::with_project(catalog, Default::default(), Some(d.clone())),
         None => Session::new(catalog),
     }
     .into_shared();
 
-    gpui_platform::application().with_assets(assets::Assets).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Kompy".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(gpui::point(px(12.0), px(12.0))),
-                }),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| workspace::Workspace::new(session, window, cx)),
-        )
-        .unwrap();
-        cx.activate(true);
-    });
+    gpui_platform::application().with_assets(assets::Assets).with_quit_mode(QuitMode::LastWindowClosed).run(
+        move |cx: &mut App| {
+            gpui_component::init(cx);
+            apply_theme(cx);
+            actions::bind(cx);
+            let bounds = Bounds::centered(None, size(px(1480.), px(920.)), cx);
+            cx.open_window(
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..TitleBar::window_options() },
+                |window, cx| {
+                    let ws = cx.new(|cx| workspace::Workspace::new(session, window, cx));
+                    cx.new(|cx| Root::new(ws, window, cx))
+                },
+            )
+            .unwrap();
+            cx.activate(true);
+        },
+    );
 }

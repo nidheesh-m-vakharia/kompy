@@ -7,6 +7,9 @@ use gpui::{
 };
 use kompy_core::{Command, Node, NodeKindSpec};
 
+use gpui_component::menu::ContextMenuExt as _;
+
+use crate::actions::*;
 use crate::theme::{self, HEADER_H, NODE_W, PORT_ROW};
 use crate::workspace::{Drag, Workspace};
 
@@ -333,10 +336,6 @@ fn node_view(
                         } else if !ws.selection.contains(&id) {
                             ws.selection = [id.clone()].into();
                         }
-                        if ev.click_count == 2 {
-                            ws.begin_edit(crate::workspace::EditTarget::Rename(id.clone()), cx);
-                            return;
-                        }
                         let origins =
                             ws.selection.iter().filter_map(|s| ws.project.nodes.get(s).map(|n| (s.clone(), n.position))).collect();
                         let key = ws.next_gesture();
@@ -398,5 +397,25 @@ fn node_view(
                 }
             }),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener({
+                let id = n.id.clone();
+                move |ws, _, window, cx| {
+                    window.focus(&ws.focus, cx);
+                    if !ws.selection.contains(&id) {
+                        ws.selection = [id.clone()].into();
+                        cx.notify();
+                    }
+                }
+            }),
+        )
+        .context_menu(|menu, _, _| {
+            menu.menu_with_icon("Connect to viewer", theme::ricon("eye"), Box::new(ConnectViewer))
+                .menu_with_icon("Duplicate", theme::ricon("duplicate"), Box::new(Duplicate))
+                .menu_with_icon("Toggle bypass", theme::ricon("eye_off"), Box::new(ToggleBypass))
+                .separator()
+                .menu_with_icon("Delete", theme::ricon("trash"), Box::new(DeleteSelection))
+        })
         .into_any_element()
 }

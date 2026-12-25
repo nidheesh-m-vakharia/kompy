@@ -1,154 +1,105 @@
-//! Command palette (Cmd-K): fuzzy-ish search over actions and node kinds.
+//! Command palette (Cmd-K) on the component library's Command dialog.
 
-use gpui::{Context, KeyDownEvent, MouseButton, Window, div, prelude::*, px};
+use std::cell::Cell;
+use std::rc::Rc;
 
+use gpui::{Action, AppContext as _, Context, ParentElement as _, Styled as _, Window};
+use gpui_component::WindowExt;
+use gpui_component::command::{Command, CommandGroup, CommandItem, CommandState};
+
+use crate::actions::*;
 use crate::theme;
-use crate::workspace::{ViewMode, Workspace};
+use crate::workspace::Workspace;
 
-#[derive(Clone)]
-enum Action {
-    Add(String),
-    Undo,
-    Redo,
-    Save,
-    Delete,
-    Duplicate,
-    FrameAll,
-    Play,
-    View(ViewMode),
-    ConnectViewer,
-}
+/// Palette groups: (heading, [(label, icon, keywords, action)]).
+type Entry = (String, &'static str, Vec<String>, Box<dyn Action>);
 
-fn entries(ws: &Workspace) -> Vec<(String, Action)> {
-    let mut v: Vec<(String, Action)> = ws
-        .session
-        .lock()
-        .catalog()
+fn groups(ws: &Workspace) -> Vec<(String, Vec<Entry>)> {
+    let catalog = ws.session.lock().catalog().clone();
+    let mut add: Vec<Entry> = catalog
         .kinds()
-        .map(|k| (format!("Add {} ({})", k.label, k.category), Action::Add(k.kind.clone())))
+        .map(|k| {
+            (
+                format!("Add {}", k.label),
+                theme::kind_icon(&k.kind),
+                vec![k.kind.clone(), k.category.clone(), "node".into()],
+                Box::new(AddNode { kind: k.kind.clone() }) as Box<dyn Action>,
+            )
+        })
         .collect();
-    v.extend([
-        ("Undo".into(), Action::Undo),
-        ("Redo".into(), Action::Redo),
-        ("Save project".into(), Action::Save),
-        ("Delete selection".into(), Action::Delete),
-        ("Duplicate selection".into(), Action::Duplicate),
-        ("Frame all nodes".into(), Action::FrameAll),
-        ("Play / pause".into(), Action::Play),
-        ("View: graph".into(), Action::View(ViewMode::Graph)),
-        ("View: split".into(), Action::View(ViewMode::Split)),
-        ("View: viewer".into(), Action::View(ViewMode::Viewer)),
-        ("Connect selection to viewer".into(), Action::ConnectViewer),
-    ]);
-    v
+    add.sort_by(|a, b| a.0.cmp(&b.0));
+    let e = |label: &str, icon: &'static str, action: Box<dyn Action>| (label.to_string(), icon, vec![], action);
+    vec![
+        ("Nodes".into(), add),
+        (
+            "Edit".into(),
+            vec![
+                e("Undo", "undo", Box::new(Undo)),
+                e("Redo", "redo", Box::new(Redo)),
+                e("Duplicate selection", "duplicate", Box::new(Duplicate)),
+                e("Delete selection", "trash", Box::new(DeleteSelection)),
+                e("Toggle bypass", "eye_off", Box::new(ToggleBypass)),
+                e("Select all", "checkmark", Box::new(SelectAll)),
+                e("Connect selection to viewer", "eye", Box::new(ConnectViewer)),
+            ],
+        ),
+        (
+            "View".into(),
+            vec![
+                e("Graph", "network", Box::new(ViewGraph)),
+                e("Split graph and viewer", "split", Box::new(ViewSplit)),
+                e("Viewer", "viewer", Box::new(ViewViewer)),
+                e("Frame all nodes", "arrows_expand", Box::new(FrameAll)),
+                e("Viewer: fit", "arrows_contract", Box::new(ViewerFit)),
+                e("Viewer: 100%", "arrows_expand", Box::new(ViewerActualSize)),
+                e("Play / pause", "play", Box::new(TogglePlay)),
+                e("Go to first frame", "rewind", Box::new(FirstFrame)),
+                e("Go to last frame", "forward", Box::new(LastFrame)),
+            ],
+        ),
+        (
+            "Project".into(),
+            vec![e("Save", "save", Box::new(Save)), e("Import images", "upload", Box::new(Import))],
+        ),
+    ]
 }
 
-/// Every query word must appear in the entry (case-insensitive).
-fn matches(ws: &Workspace) -> Vec<(String, Action)> {
-    let q = ws.palette.as_ref().map(|p| p.query.to_lowercase()).unwrap_or_default();
-    entries(ws).into_iter().filter(|(label, _)| q.split_whitespace().all(|w| label.to_lowercase().contains(w))).collect()
-}
-
-fn run(ws: &mut Workspace, action: Action, cx: &mut Context<Workspace>) {
-    ws.palette = None;
-    match action {
-        Action::Add(kind) => ws.add_node(&kind, cx),
-        Action::Undo => ws.undo(cx),
-        Action::Redo => ws.redo(cx),
-        Action::Save => ws.save(cx),
-        Action::Delete => ws.delete_selection(cx),
-        Action::Duplicate => ws.duplicate_selection(cx),
-        Action::FrameAll => ws.fit_pending = true,
-        Action::Play => ws.toggle_play(cx),
-        Action::View(m) => ws.mode = m,
-        Action::ConnectViewer => ws.view_selected(cx),
-    }
-    cx.notify();
-}
-
-pub fn on_key(ws: &mut Workspace, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Workspace>) {
-    let found = matches(ws);
-    let p = ws.palette.as_mut().unwrap();
-    match ev.keystroke.key.as_str() {
-        "escape" => ws.palette = None,
-        "down" => p.index = (p.index + 1).min(found.len().saturating_sub(1)),
-        "up" => p.index = p.index.saturating_sub(1),
-        "backspace" => {
-            p.query.pop();
-            p.index = 0;
-        }
-        "enter" => {
-            if let Some((_, a)) = found.get(p.index).cloned() {
-                run(ws, a, cx);
+pub fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    let groups = Rc::new(groups(ws));
+    let workspace = cx.weak_entity();
+    let focus_on_mount = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let state = state.clone();
+        let groups = groups.clone();
+        let workspace = workspace.clone();
+        let focus_on_mount = focus_on_mount.clone();
+        dialog.close_button(false).p_0().content(move |content, window, cx| {
+            if focus_on_mount.replace(false) {
+                let state = state.clone();
+                window.defer(cx, move |window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
             }
-        }
-        _ => {
-            if let Some(c) = &ev.keystroke.key_char
-                && !ev.keystroke.modifiers.platform
-            {
-                p.query.push_str(c);
-                p.index = 0;
+            let mut command = Command::new(&state).bordered(false).placeholder("Search commands and nodes...");
+            for (heading, entries) in groups.iter() {
+                let mut group = CommandGroup::new().label(heading.clone());
+                for (label, icon, keywords, _) in entries {
+                    group = group.item(CommandItem::new().label(label.clone()).icon(theme::ricon(icon)).keywords(keywords.clone()));
+                }
+                command = command.group(group);
             }
-        }
-    }
-    cx.notify();
-}
-
-pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Option<impl IntoElement> {
-    let p = ws.palette.clone()?;
-    let found = matches(ws);
-    let items = found.into_iter().take(12).enumerate().map(|(i, (label, action))| {
-        div()
-            .id(("pal", i))
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .when(i == p.index, |d| d.bg(theme::gray(5)))
-            .child(label)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |ws, _, _, cx| run(ws, action.clone(), cx)))
+            let groups = groups.clone();
+            let workspace = workspace.clone();
+            content.child(command.max_h(gpui::px(420.0)).on_confirm(move |ix, window, cx| {
+                let Some(action) = groups.get(ix.section).and_then(|(_, e)| e.get(ix.row)).map(|e| e.3.boxed_clone()) else {
+                    return;
+                };
+                window.close_dialog(cx);
+                if let Some(ws) = workspace.upgrade() {
+                    let focus = ws.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                    window.dispatch_action(action, cx);
+                }
+            }))
+        })
     });
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .justify_center()
-            .pt(px(90.0))
-            .bg(gpui::rgba(0x00000080))
-            .child(
-                div()
-                    .w(px(520.0))
-                    .h_auto()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_lg()
-                    .bg(theme::gray(2))
-                    .border_1()
-                    .border_color(theme::gray(6))
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .border_b_1()
-                            .border_color(theme::gray(5))
-                            .mb_1()
-                            .child(theme::icon("search", 14.0, theme::gray(10)))
-                            .child(if p.query.is_empty() {
-                                div().text_color(theme::gray(9)).child("Search commands and nodes")
-                            } else {
-                                div().child(format!("{}|", p.query))
-                            }),
-                    )
-                    .children(items),
-            ),
-    )
 }

@@ -1,97 +1,40 @@
-//! Floating toolbar over the canvas (Figma-style): icon buttons.
+//! Floating toolbar over the canvas (Figma-style).
 
-use gpui::{Context, MouseButton, div, prelude::*, px};
+use gpui::{Context, div, prelude::*, px};
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 
+use crate::actions::*;
 use crate::theme;
-use crate::workspace::{Palette, ViewMode, Workspace};
+use crate::workspace::Workspace;
 
-fn button(id: &str, icon: &str, active: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(gpui::SharedString::from(id.to_string()))
-        .size(px(30.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme::gray(5)))
-        .when(!active, |d| d.hover(|d| d.bg(theme::gray(4))))
-        .child(theme::icon(icon, 16.0, if active { theme::gray(12) } else { theme::gray(11) }))
+fn tool(id: &'static str, icon: &str, tip: &'static str) -> Button {
+    Button::new(id).ghost().icon(theme::ricon(icon)).tooltip(tip)
 }
 
-fn sep() -> gpui::Div {
-    div().w(px(1.0)).h(px(18.0)).mx_1().bg(theme::gray(5))
-}
-
-pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let mode = ws.mode;
-    let modes = [(ViewMode::Graph, "network"), (ViewMode::Split, "split"), (ViewMode::Viewer, "viewer")];
-    div()
-        .absolute()
-        .bottom(px(14.0))
-        .left_0()
-        .right_0()
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .p(px(4.0))
-                .rounded_xl()
-                .bg(theme::gray(2))
-                .border_1()
-                .border_color(theme::gray(6))
-                .shadow_lg()
-                .child(button("tb-add", "plus", false).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|ws, _, _, cx| {
-                        cx.stop_propagation();
-                        ws.palette = Some(Palette { query: "add ".into(), index: 0 });
-                        cx.notify();
-                    }),
-                ))
-                .child(button("tb-import", "upload", false).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|ws, _, _, cx| {
-                        cx.stop_propagation();
-                        ws.import_dialog(cx);
-                    }),
-                ))
-                .child(sep())
-                .children(modes.into_iter().map(|(m, icon)| {
-                    button(&format!("tb-{icon}"), icon, mode == m).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |ws, _, _, cx| {
-                            cx.stop_propagation();
-                            ws.mode = m;
-                            cx.notify();
-                        }),
-                    )
-                }))
-                .child(sep())
-                .child(button("tb-undo", "undo", false).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|ws, _, _, cx| {
-                        cx.stop_propagation();
-                        ws.undo(cx)
-                    }),
-                ))
-                .child(button("tb-redo", "redo", false).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|ws, _, _, cx| {
-                        cx.stop_propagation();
-                        ws.redo(cx)
-                    }),
-                ))
-                .child(button("tb-palette", "command", false).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|ws, _, _, cx| {
-                        cx.stop_propagation();
-                        ws.palette = Some(Palette::default());
-                        cx.notify();
-                    }),
-                )),
-        )
+pub fn render(_ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let sep = || div().w(px(1.0)).h(px(18.0)).mx_1().bg(theme::gray(5));
+    let _ = cx;
+    div().absolute().bottom(px(14.0)).left_0().right_0().flex().justify_center().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .p(px(4.0))
+            .rounded_xl()
+            .bg(theme::gray(2))
+            .border_1()
+            .border_color(theme::gray(6))
+            .shadow_lg()
+            .child(tool("tb-add", "plus", "Add node (Cmd-K)").on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx)))
+            .child(tool("tb-import", "upload", "Import media (Cmd-I)").on_click(|_, window, cx| window.dispatch_action(Box::new(Import), cx)))
+            .child(sep())
+            .child(tool("tb-fit", "arrows_expand", "Frame all (F)").on_click(|_, window, cx| window.dispatch_action(Box::new(FrameAll), cx)))
+            .child(tool("tb-viewer", "eye", "Connect selection to viewer (1)").on_click(|_, window, cx| window.dispatch_action(Box::new(ConnectViewer), cx)))
+            .child(sep())
+            .child(tool("tb-undo", "undo", "Undo (Cmd-Z)").on_click(|_, window, cx| window.dispatch_action(Box::new(Undo), cx)))
+            .child(tool("tb-redo", "redo", "Redo (Shift-Cmd-Z)").on_click(|_, window, cx| window.dispatch_action(Box::new(Redo), cx)))
+            .child(sep())
+            .child(tool("tb-palette", "command", "Command palette (Cmd-K)").small().on_click(|_, window, cx| window.dispatch_action(Box::new(OpenPalette), cx))),
+    )
 }

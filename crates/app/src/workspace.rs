@@ -9,13 +9,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use std::collections::HashMap;
+
 use gpui::{
-    Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Window, div, point, prelude::*, px,
+    Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Window, div, point, prelude::*, px,
 };
+use gpui::Focusable as _;
+use gpui_component::WindowExt;
+use gpui_component::input::{InputEvent, InputState};
 use kompy_core::{Actor, Command, NodeId, Param, Project, SharedSession, Value};
 use kompy_render::Gpu;
 
+use crate::actions::*;
 use crate::render_worker::{Frame, RenderWorker, Request, Response};
 use crate::theme;
 
@@ -38,6 +44,7 @@ pub enum Drag {
     Marquee { start: Point<Pixels>, now: Point<Pixels>, additive: bool },
     Scrub { field: Field, start_x: f32, start: f64, step: f64, key: String, moved: bool },
     Playhead,
+    ViewerPan { start: Point<Pixels>, pan0: Point<f32> },
     /// Timeline bar: trim an edge or slide the whole range.
     Trim { node: NodeId, edge: TrimEdge, start_x: f32, orig: kompy_core::TimeRange, key: String },
 }
@@ -58,25 +65,6 @@ pub struct Field {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub int: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum EditTarget {
-    Number(Field),
-    Text { node: NodeId, param: String },
-    Rename(NodeId),
-}
-
-#[derive(Clone, Debug)]
-pub struct TextEdit {
-    pub target: EditTarget,
-    pub buffer: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Palette {
-    pub query: String,
-    pub index: usize,
 }
 
 #[derive(Default)]
@@ -103,10 +91,19 @@ pub struct Workspace {
     pub canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub ruler_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub viewer: ViewerState,
-    pub palette: Option<Palette>,
-    pub edit: Option<TextEdit>,
-    pub status: Option<(String, Instant)>,
+    /// Number field being typed into, with its input.
+    pub edit: Option<(Field, Entity<InputState>)>,
+    /// Text inputs for string params and node names, keyed by (node, param);
+    /// the name uses param "".
+    pub inputs: HashMap<(NodeId, String), Entity<InputState>>,
+    pub color_pickers: HashMap<(NodeId, String), Entity<gpui_component::color_picker::ColorPickerState>>,
+    pending_notes: Vec<String>,
     pub interacting: bool,
+    /// Viewer zoom (None = fit) and pan in screen pixels.
+    pub viewer_zoom: Option<f32>,
+    pub viewer_pan: Point<f32>,
+    pub viewer_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub left_tab: usize,
     space_held: bool,
     space_used: bool,
     gesture_seq: u64,
@@ -162,10 +159,15 @@ impl Workspace {
             canvas_bounds: Rc::new(Cell::new(Bounds::default())),
             ruler_bounds: Rc::new(Cell::new(Bounds::default())),
             viewer: ViewerState::default(),
-            palette: None,
             edit: None,
-            status: None,
+            inputs: HashMap::new(),
+            color_pickers: HashMap::new(),
+            pending_notes: Vec::new(),
             interacting: false,
+            viewer_zoom: None,
+            viewer_pan: point(0.0, 0.0),
+            viewer_bounds: Rc::new(Cell::new(Bounds::default())),
+            left_tab: 0,
             space_held: false,
             space_used: false,
             gesture_seq: 0,
@@ -205,8 +207,9 @@ impl Workspace {
         }
     }
 
+    /// Shows a notification (pushed on the next render, which has the window).
     pub fn flash(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
-        self.status = Some((msg.into(), Instant::now()));
+        self.pending_notes.push(msg.into());
         cx.notify();
     }
 
@@ -612,102 +615,179 @@ impl Workspace {
         self.apply(cmd, None, cx);
     }
 
-    pub fn begin_edit(&mut self, target: EditTarget, cx: &mut Context<Self>) {
-        let buffer = match &target {
-            EditTarget::Number(f) => trim_num(self.field_value(f)),
-            EditTarget::Text { node, param } => self
-                .project
-                .nodes
-                .get(node)
-                .and_then(|n| n.param_at(param, 0.0))
-                .and_then(|v| v.as_str().map(String::from))
-                .unwrap_or_default(),
-            EditTarget::Rename(id) => self.project.nodes.get(id).map(|n| n.name.clone()).unwrap_or_default(),
-        };
-        self.edit = Some(TextEdit { target, buffer });
+    /// Starts typing into a number field (after a click without a drag).
+    pub fn begin_edit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let value = trim_num(self.field_value(&field));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        cx.subscribe_in(&input, window, |ws, _input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => ws.commit_edit(window, cx),
+            _ => {}
+        })
+        .detach();
+        input.update(cx, |i, cx| {
+            i.focus(window, cx);
+            i.select_all(window, cx);
+        });
+        self.edit = Some((field, input));
         cx.notify();
     }
 
-    fn commit_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self.edit.take() else { return };
-        match edit.target {
-            EditTarget::Number(f) => match edit.buffer.trim().parse::<f64>() {
-                Ok(x) => self.set_field(&f, x, None, cx),
-                Err(_) => self.flash(format!("{:?} is not a number", edit.buffer), cx),
-            },
-            EditTarget::Text { node, param } => {
-                self.apply(Command::SetParam { node, param, value: Param::Static(Value::String(edit.buffer)) }, None, cx);
-            }
-            EditTarget::Rename(node) => {
-                self.apply(Command::RenameNode { node, name: edit.buffer }, None, cx);
-            }
+    fn commit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((field, input)) = self.edit.take() else { return };
+        let text = input.read(cx).value().to_string();
+        match text.trim().parse::<f64>() {
+            Ok(x) => self.set_field(&field, x, None, cx),
+            Err(_) if text.trim().is_empty() => {}
+            Err(_) => self.flash(format!("{text:?} is not a number"), cx),
         }
+        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// A text input bound to a string param (or the node name when `param`
+    /// is empty). Typing applies edits live as one undo step per field visit.
+    pub fn text_input(&mut self, node: &str, param: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let key = (node.to_string(), param.to_string());
+        let current = self.text_value(node, param);
+        if let Some(input) = self.inputs.get(&key).cloned() {
+            // Follow external changes (undo, agent) unless the person is typing.
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && input.read(cx).value().as_ref() != current {
+                input.update(cx, |i, cx| i.set_value(current, window, cx));
+            }
+            return input;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+        let (n, p) = key.clone();
+        cx.subscribe_in(&input, window, move |ws, input, ev: &InputEvent, window, cx| {
+            let text = input.read(cx).value().to_string();
+            match ev {
+                InputEvent::Change if !p.is_empty() => {
+                    if ws.text_value(&n, &p) != text {
+                        let cmd = Command::SetParam { node: n.clone(), param: p.clone(), value: Param::Static(Value::String(text)) };
+                        ws.apply(cmd, Some(format!("text-{n}-{p}")), cx);
+                    }
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Blur if p.is_empty() => {
+                    if ws.text_value(&n, "") != text && !text.trim().is_empty() {
+                        ws.apply(Command::RenameNode { node: n.clone(), name: text }, None, cx);
+                    }
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        window.focus(&ws.focus, cx);
+                    }
+                }
+                InputEvent::PressEnter { .. } => window.focus(&ws.focus, cx),
+                _ => {}
+            }
+        })
+        .detach();
+        self.inputs.insert(key, input.clone());
+        input
+    }
+
+    fn text_value(&self, node: &str, param: &str) -> String {
+        let Some(n) = self.project.nodes.get(node) else { return String::new() };
+        if param.is_empty() {
+            return n.name.clone();
+        }
+        n.param_at(param, 0.0).and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+    }
+
+    // ---- actions ------------------------------------------------------------
+
+    fn register_actions(div: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div.key_context(CONTEXT)
+            .on_action(cx.listener(|ws, _: &Undo, _, cx| ws.undo(cx)))
+            .on_action(cx.listener(|ws, _: &Redo, _, cx| ws.redo(cx)))
+            .on_action(cx.listener(|ws, _: &Save, _, cx| ws.save(cx)))
+            .on_action(cx.listener(|ws, _: &Import, _, cx| ws.import_dialog(cx)))
+            .on_action(cx.listener(|ws, _: &DeleteSelection, _, cx| ws.delete_selection(cx)))
+            .on_action(cx.listener(|ws, _: &Duplicate, _, cx| ws.duplicate_selection(cx)))
+            .on_action(cx.listener(|ws, _: &SelectAll, _, cx| {
+                ws.selection = ws.project.nodes.keys().cloned().collect();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|ws, _: &FrameAll, _, cx| {
+                ws.fit_pending = true;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|ws, _: &TogglePlay, _, cx| ws.toggle_play(cx)))
+            .on_action(cx.listener(|ws, _: &ViewGraph, _, cx| ws.set_mode(ViewMode::Graph, cx)))
+            .on_action(cx.listener(|ws, _: &ViewSplit, _, cx| ws.set_mode(ViewMode::Split, cx)))
+            .on_action(cx.listener(|ws, _: &ViewViewer, _, cx| ws.set_mode(ViewMode::Viewer, cx)))
+            .on_action(cx.listener(|ws, _: &ConnectViewer, _, cx| ws.view_selected(cx)))
+            .on_action(cx.listener(|ws, _: &OpenPalette, window, cx| crate::palette::open(ws, window, cx)))
+            .on_action(cx.listener(|ws, _: &ToggleBypass, _, cx| ws.toggle_bypass(cx)))
+            .on_action(cx.listener(|ws, _: &FirstFrame, _, cx| ws.set_frame(0, cx)))
+            .on_action(cx.listener(|ws, _: &LastFrame, _, cx| ws.set_frame(i64::MAX, cx)))
+            .on_action(cx.listener(|ws, _: &ViewerFit, _, cx| {
+                ws.viewer_zoom = None;
+                ws.viewer_pan = point(0.0, 0.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|ws, _: &ViewerActualSize, _, cx| {
+                ws.viewer_zoom = Some(1.0);
+                ws.viewer_pan = point(0.0, 0.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|ws, a: &AddNode, _, cx| ws.add_node(&a.kind, cx)))
+    }
+
+    pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        cx.notify();
+    }
+
+    pub fn toggle_bypass(&mut self, cx: &mut Context<Self>) {
+        let commands: Vec<_> = self
+            .selection
+            .iter()
+            .filter_map(|id| self.project.nodes.get(id))
+            .map(|n| Command::SetBypass { node: n.id.clone(), bypass: !n.bypass })
+            .collect();
+        if !commands.is_empty() {
+            self.apply(Command::Batch { commands }, None, cx);
+        }
     }
 
     // ---- input ------------------------------------------------------------
 
+    /// Bare-key shortcuts, active only while the workspace itself (not a
+    /// text field) has focus.
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let ks = &ev.keystroke;
-        let cmd = ks.modifiers.platform || ks.modifiers.control;
-        if let Some(edit) = &mut self.edit {
-            match ks.key.as_str() {
-                "enter" => self.commit_edit(cx),
-                "escape" => self.edit = None,
-                "backspace" => {
-                    edit.buffer.pop();
-                }
-                _ if cmd => {}
-                _ => {
-                    if let Some(c) = &ks.key_char {
-                        edit.buffer.push_str(c);
-                    }
-                }
-            }
-            cx.notify();
+        if !self.focus.is_focused(window) {
             return;
         }
-        if self.palette.is_some() {
-            crate::palette::on_key(self, ev, window, cx);
+        let m = &ev.keystroke.modifiers;
+        if m.platform || m.control || m.alt {
             return;
         }
-        match (cmd, ks.modifiers.shift, ks.key.as_str()) {
-            (true, false, "z") => self.undo(cx),
-            (true, true, "z") => self.redo(cx),
-            (true, _, "s") => self.save(cx),
-            (true, _, "k") | (true, _, "p") => {
-                self.palette = Some(Palette::default());
-                cx.notify();
-            }
-            (true, _, "d") => self.duplicate_selection(cx),
-            (true, _, "a") => {
-                self.selection = self.project.nodes.keys().cloned().collect();
-                cx.notify();
-            }
-            (false, _, "backspace" | "delete") => self.delete_selection(cx),
-            (false, _, "space") => {
+        match ev.keystroke.key.as_str() {
+            "backspace" | "delete" => self.delete_selection(cx),
+            "space" => {
                 if !ev.is_held {
                     self.space_held = true;
                     self.space_used = false;
                 }
             }
-            (false, _, "tab") => {
-                self.mode = match self.mode {
+            "tab" => {
+                let next = match self.mode {
                     ViewMode::Graph => ViewMode::Split,
                     ViewMode::Split => ViewMode::Viewer,
                     ViewMode::Viewer => ViewMode::Graph,
                 };
-                cx.notify();
+                self.set_mode(next, cx);
             }
-            (false, _, "f") => {
+            "f" => {
                 self.fit_pending = true;
                 cx.notify();
             }
-            (false, _, "1") => self.view_selected(cx),
-            (false, _, "left") => self.set_frame(self.frame - 1, cx),
-            (false, _, "right") => self.set_frame(self.frame + 1, cx),
-            (false, _, "home") => self.set_frame(0, cx),
-            (false, _, "escape") => {
+            "1" => self.view_selected(cx),
+            "left" => self.set_frame(self.frame - if m.shift { 10 } else { 1 }, cx),
+            "right" => self.set_frame(self.frame + if m.shift { 10 } else { 1 }, cx),
+            "home" => self.set_frame(0, cx),
+            "end" => self.set_frame(i64::MAX, cx),
+            "escape" => {
                 self.selection.clear();
                 cx.notify();
             }
@@ -715,8 +795,12 @@ impl Workspace {
         }
     }
 
-    pub fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if ev.keystroke.key == "space" && self.edit.is_none() && self.palette.is_none() {
+    pub fn on_key_up(&mut self, ev: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            self.space_held = false;
+            return;
+        }
+        if ev.keystroke.key == "space" {
             if self.space_held && !self.space_used {
                 self.toggle_play(cx);
             }
@@ -770,6 +854,9 @@ impl Workspace {
                 let f = crate::timeline::frame_at(self, ev.position.x);
                 self.set_frame(f, cx);
             }
+            Drag::ViewerPan { start, pan0 } => {
+                self.viewer_pan = point(pan0.x + f32::from(ev.position.x - start.x), pan0.y + f32::from(ev.position.y - start.y));
+            }
             Drag::Trim { node, edge, start_x, orig, key } => {
                 let width = f32::from(self.ruler_bounds.get().size.width).max(1.0);
                 let dur = self.project.settings.duration as i64;
@@ -793,11 +880,11 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let drag = std::mem::take(&mut self.drag);
         match drag {
             Drag::Marquee { start, now, additive } => crate::graph::finish_marquee(self, start, now, additive),
-            Drag::Scrub { field, moved: false, .. } => self.begin_edit(EditTarget::Number(field), cx),
+            Drag::Scrub { field, moved: false, .. } => self.begin_edit(field, window, cx),
             Drag::Connect { from, .. } => {
                 // Dropped on empty canvas: nothing. Drops on ports and nodes
                 // are handled (and the drag cleared) by those elements first.
@@ -832,21 +919,22 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_worker(window, cx);
         self.tick_playback(window, cx);
-        if self.status.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5)) {
-            self.status = None;
+        for note in self.pending_notes.drain(..) {
+            window.push_notification(note, cx);
         }
 
         let canvas_area = match self.mode {
-            ViewMode::Graph => div().flex_1().flex().child(crate::graph::render(self, window, cx)),
-            ViewMode::Viewer => div().flex_1().flex().child(crate::viewer::render(self, cx)),
+            ViewMode::Graph => div().size_full().flex().child(crate::graph::render(self, window, cx)),
+            ViewMode::Viewer => div().size_full().flex().child(crate::viewer::render(self, window, cx)),
             ViewMode::Split => div()
-                .flex_1()
+                .size_full()
                 .flex()
                 .child(div().flex_1().flex().border_r_1().border_color(theme::gray(4)).child(crate::graph::render(self, window, cx)))
-                .child(div().flex_1().flex().child(crate::viewer::render(self, cx))),
+                .child(div().flex_1().flex().child(crate::viewer::render(self, window, cx))),
         };
+        let center = div().size_full().flex().flex_col().relative().min_w_0().child(canvas_area).child(crate::toolbar::render(self, cx));
 
-        div()
+        let root = div()
             .id("workspace")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -860,37 +948,35 @@ impl Render for Workspace {
             .flex_col()
             .bg(theme::app_bg())
             .text_color(theme::text())
-            .text_size(px(12.0))
-            .child(crate::panels::titlebar(self, cx))
+            .text_size(px(12.0));
+        Self::register_actions(root, cx)
+            .child(crate::panels::titlebar(self, window, cx))
             .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .min_h_0()
-                    .child(crate::panels::left(self, cx))
-                    .child(div().flex_1().flex().flex_col().relative().min_w_0().child(canvas_area).child(crate::toolbar::render(self, cx)))
-                    .child(crate::inspector::render(self, cx)),
+                gpui_component::v_resizable("main-v")
+                    .child(
+                        gpui_component::resizable_panel().child(
+                            gpui_component::h_resizable("main-h")
+                                .child(
+                                    gpui_component::resizable_panel()
+                                        .size(px(theme::LEFT_W))
+                                        .size_range(px(180.0)..px(420.0))
+                                        .child(crate::panels::left(self, window, cx)),
+                                )
+                                .child(gpui_component::resizable_panel().child(center))
+                                .child(
+                                    gpui_component::resizable_panel()
+                                        .size(px(theme::RIGHT_W))
+                                        .size_range(px(240.0)..px(520.0))
+                                        .child(crate::inspector::render(self, window, cx)),
+                                ),
+                        ),
+                    )
+                    .child(
+                        gpui_component::resizable_panel()
+                            .size(px(theme::TIMELINE_H))
+                            .size_range(px(120.0)..px(560.0))
+                            .child(crate::timeline::render(self, cx)),
+                    ),
             )
-            .child(crate::timeline::render(self, cx))
-            .children(crate::palette::render(self, cx))
-            .children(self.status.as_ref().map(|(msg, _)| {
-                div()
-                    .absolute()
-                    .top(px(12.0))
-                    .left(px(theme::LEFT_W + 12.0))
-                    .max_w(px(560.0))
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(theme::gray(3))
-                    .border_1()
-                    .border_color(theme::border())
-                    .shadow_lg()
-                    .child(theme::icon("warning", 14.0, theme::muted()))
-                    .child(msg.clone())
-            }))
     }
 }

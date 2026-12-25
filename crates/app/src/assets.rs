@@ -1,31 +1,27 @@
-//! Embedded UI assets: Raycast icons (MIT, see THIRD_PARTY.md).
+//! Embedded UI assets: Raycast icons (MIT, see THIRD_PARTY.md), falling back
+//! to the component library's bundled icons.
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-macro_rules! icons {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg")) as &[u8])),*]
-    };
-}
-
-static ICONS: &[(&str, &[u8])] = icons![
-    "plus", "undo", "redo", "play", "pause", "rewind", "image", "layers", "folder", "upload", "eye", "eye_off",
-    "network", "split", "viewer", "trash", "duplicate", "search", "stars", "text", "video", "film", "wand",
-    "droplets", "solid", "crop", "mask", "download", "command", "chevron_right", "chevron_down", "stopwatch",
-    "swatch", "link", "xmark", "warning", "save",
-];
+include!(concat!(env!("OUT_DIR"), "/embedded_icons.rs"));
 
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let name = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg"));
-        Ok(name.and_then(|n| ICONS.iter().find(|(k, _)| *k == n)).map(|(_, b)| Cow::Borrowed(*b)))
+        if let Some((_, bytes)) = EMBEDDED.iter().find(|(p, _)| *p == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        gpui_component_assets::Assets.load(path)
     }
 
-    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
-        Ok(ICONS.iter().map(|(n, _)| format!("icons/{n}.svg").into()).collect())
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut v: Vec<SharedString> = EMBEDDED.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| (*p).into()).collect();
+        // Our overrides replace the library's icons of the same path.
+        let ours: std::collections::HashSet<SharedString> = v.iter().cloned().collect();
+        v.extend(gpui_component_assets::Assets.list(path)?.into_iter().filter(|p| !ours.contains(p)));
+        Ok(v)
     }
 }

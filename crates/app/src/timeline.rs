@@ -5,6 +5,10 @@
 use gpui::{AnyElement, Bounds, Context, MouseButton, MouseDownEvent, Pixels, canvas, div, point, prelude::*, px, relative, size};
 use kompy_core::{Node, TimeRange};
 
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+
+use crate::actions::*;
 use crate::theme;
 use crate::workspace::{Drag, TrimEdge, Workspace};
 
@@ -26,17 +30,8 @@ fn timecode(frame: i64, fps: f64) -> String {
     format!("{:02}:{:02}:{:02}", whole / 60, whole % 60, ff.max(0))
 }
 
-fn transport_button(id: &str, icon: &str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(gpui::SharedString::from(id.to_string()))
-        .size(px(26.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|d| d.bg(theme::gray(4)))
-        .child(theme::icon(icon, 14.0, theme::gray(12)))
+fn transport_button(id: &'static str, icon: &str, tip: &'static str) -> Button {
+    Button::new(id).ghost().small().icon(theme::ricon(icon)).tooltip(tip)
 }
 
 /// Every keyframe frame on a node, across all params.
@@ -241,8 +236,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
     let empty = rows.is_empty();
 
     div()
-        .h(px(theme::TIMELINE_H))
-        .flex_none()
+        .size_full()
         .flex()
         .flex_col()
         .bg(theme::gray(2))
@@ -259,11 +253,12 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                 .px_2()
                 .border_b_1()
                 .border_color(theme::gray(4))
-                .child(transport_button("rewind", "rewind").on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, cx| ws.set_frame(0, cx))))
+                .child(transport_button("rewind", "rewind", "First frame (Home)").on_click(|_, w, cx| w.dispatch_action(Box::new(FirstFrame), cx)))
                 .child(
-                    transport_button("play", if playing { "pause" } else { "play" })
-                        .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, cx| ws.toggle_play(cx))),
+                    transport_button("play", if playing { "pause" } else { "play" }, "Play / pause (Space)")
+                        .on_click(|_, w, cx| w.dispatch_action(Box::new(TogglePlay), cx)),
                 )
+                .child(transport_button("end", "forward", "Last frame (End)").on_click(|_, w, cx| w.dispatch_action(Box::new(LastFrame), cx)))
                 .child(div().ml_2().font_weight(gpui::FontWeight::MEDIUM).child(timecode(frame, fps)))
                 .child(div().ml_2().text_color(theme::gray(10)).child(format!("{} / {}", frame, dur - 1)))
                 .child(div().flex_1())
