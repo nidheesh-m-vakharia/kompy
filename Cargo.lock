@@ -3768,12 +3768,14 @@ name = "kompy"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "kompy-agent",
  "kompy-core",
  "kompy-media",
  "kompy-render",
  "serde_json",
  "tokio",
+ "wgpu",
 ]
 
 [[package]]

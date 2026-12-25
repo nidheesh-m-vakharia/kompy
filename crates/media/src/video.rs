@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -114,10 +114,29 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
     })
 }
 
+/// One decoded frame: straight RGBA, 16 bits per channel little-endian, in
+/// the file's encoding. Kept as bytes so it uploads to an Rgba16Unorm texture
+/// without any CPU conversion.
+pub struct RawFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+impl RawFrame {
+    /// Values as 0..1 floats (tests and CPU consumers).
+    pub fn to_pixels(&self) -> Pixels {
+        let data = self.bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0).collect();
+        Pixels { width: self.width, height: self.height, data }
+    }
+}
+
+/// A running ffmpeg with a reader thread that decodes ahead into a small
+/// queue, so decoding overlaps with rendering.
 struct Process {
     child: Child,
-    stdout: ChildStdout,
-    /// Index of the next frame the pipe will deliver.
+    frames: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    /// Index of the next frame the queue will deliver.
     next: u64,
 }
 
@@ -133,7 +152,7 @@ pub struct VideoDecoder {
     path: PathBuf,
     pub info: VideoInfo,
     process: Option<Process>,
-    cache: VecDeque<(u64, std::sync::Arc<Pixels>)>,
+    cache: VecDeque<(u64, std::sync::Arc<RawFrame>)>,
     cache_cap: usize,
     hwaccel: bool,
 }
@@ -156,7 +175,12 @@ impl VideoDecoder {
     }
 
     /// Straight RGBA in the file's encoding (not linearized), values 0..1.
-    pub fn frame(&mut self, index: u64) -> Result<std::sync::Arc<Pixels>> {
+    pub fn frame(&mut self, index: u64) -> Result<Pixels> {
+        Ok(self.frame_raw(index)?.to_pixels())
+    }
+
+    /// The decoded frame as raw 16-bit RGBA bytes (cached).
+    pub fn frame_raw(&mut self, index: u64) -> Result<std::sync::Arc<RawFrame>> {
         let index = index.min(self.info.frames.saturating_sub(1));
         if let Some(i) = self.cache.iter().position(|(n, _)| *n == index) {
             let entry = self.cache.remove(i).unwrap();
@@ -182,7 +206,7 @@ impl VideoDecoder {
         Ok(px)
     }
 
-    fn read(&mut self, index: u64) -> Result<Pixels> {
+    fn read(&mut self, index: u64) -> Result<RawFrame> {
         let restart = match &self.process {
             Some(p) => index < p.next || index > p.next + MAX_SKIP,
             None => true,
@@ -191,26 +215,29 @@ impl VideoDecoder {
             self.process = Some(self.spawn(index)?);
         }
         let (w, h) = (self.info.width, self.info.height);
-        let frame_bytes = (w * h * 8) as usize;
-        let mut buf = vec![0u8; frame_bytes];
         loop {
             let p = self.process.as_mut().unwrap();
-            if let Err(e) = p.stdout.read_exact(&mut buf) {
-                self.process = None;
-                bail!(
-                    "decoding frame {index} of {}: ffmpeg stopped early ({e}); the file may be shorter than its {} reported frames",
-                    self.path.display(),
-                    self.info.frames
-                );
-            }
+            let frame = match p.frames.recv() {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(e)) => {
+                    self.process = None;
+                    bail!(
+                        "decoding frame {index} of {}: ffmpeg stopped early ({e}); the file may be shorter than its {} reported frames",
+                        self.path.display(),
+                        self.info.frames
+                    );
+                }
+                Err(_) => {
+                    self.process = None;
+                    bail!("decoding frame {index} of {}: ffmpeg exited", self.path.display());
+                }
+            };
             let n = p.next;
             p.next += 1;
             if n == index {
-                break;
+                return Ok(RawFrame { width: w, height: h, bytes: frame });
             }
         }
-        let data = buf.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0).collect();
-        Ok(Pixels { width: w, height: h, data })
     }
 
     fn spawn(&self, index: u64) -> Result<Process> {
@@ -244,8 +271,21 @@ impl VideoDecoder {
         ]);
         cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = cmd.spawn().with_context(|| format!("running {} (is FFmpeg installed?)", ffmpeg_bin()))?;
-        let stdout = child.stdout.take().unwrap();
-        Ok(Process { child, stdout, next: start })
+        let mut stdout = child.stdout.take().unwrap();
+        let frame_bytes = (self.info.width * self.info.height * 8) as usize;
+        // Decode ahead a few frames; the bounded queue applies backpressure.
+        let (tx, frames) = std::sync::mpsc::sync_channel(3);
+        std::thread::Builder::new().name("kompy-decode".into()).spawn(move || {
+            loop {
+                let mut buf = vec![0u8; frame_bytes];
+                let r = stdout.read_exact(&mut buf).map(|_| buf);
+                let failed = r.is_err();
+                if tx.send(r).is_err() || failed {
+                    break;
+                }
+            }
+        })?;
+        Ok(Process { child, frames, next: start })
     }
 }
 

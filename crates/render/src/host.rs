@@ -10,7 +10,6 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use kompy_core::{Node, Value};
-use kompy_media::Pixels;
 use kompy_media::video::VideoDecoder;
 
 use super::{MediaEntry, Renderer, Tex, resolve_media};
@@ -240,8 +239,8 @@ impl Renderer {
         let tex = match cache_get(&self.host.video_frames, key) {
             Some(t) => t,
             None => {
-                let px: Arc<Pixels> = dec.frame(src)?;
-                let tex = Arc::new(self.upload(&px));
+                let raw = dec.frame_raw(src)?;
+                let tex = Arc::new(self.upload_rgba16(&raw));
                 cache_put(&mut self.host.video_frames, key, tex.clone(), 6);
                 tex
             }

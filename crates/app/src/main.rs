@@ -68,6 +68,13 @@ fn main() {
             gpui_component::init(cx);
             apply_theme(cx);
             actions::bind(cx);
+            // Optional renderer features (both supported by Metal on Apple
+            // GPUs): 32-bit float filtering and 16-bit normalized textures.
+            #[cfg(target_os = "macos")]
+            cx.set_gpu_requirements(Box::new(gpui_wgpu::WgpuDeviceRequirements {
+                features: kompy_render::OPTIONAL_FEATURES,
+                limits: None,
+            }));
             let bounds = Bounds::centered(None, size(px(1480.), px(920.)), cx);
             cx.open_window(
                 WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..TitleBar::window_options() },

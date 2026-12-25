@@ -545,6 +545,22 @@ impl Renderer {
         Ok(())
     }
 
+    /// Uploads a decoded video frame (16-bit RGBA bytes) as an Rgba16Unorm
+    /// texture: no CPU conversion; the GPU normalizes on sampling.
+    pub fn upload_rgba16(&self, frame: &kompy_media::video::RawFrame) -> Tex {
+        if !self.gpu.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+            return self.upload(&frame.to_pixels());
+        }
+        let texture = self.gpu.device.create_texture_with_data(
+            &self.gpu.queue,
+            &tex_desc(frame.width, frame.height, wgpu::TextureFormat::Rgba16Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &frame.bytes,
+        );
+        let view = texture.create_view(&Default::default());
+        Tex { texture, view, width: frame.width, height: frame.height }
+    }
+
     /// Uploads RGBA float pixels as an Rgba16Float texture.
     pub fn upload(&self, pixels: &Pixels) -> Tex {
         let halfs: Vec<u16> = pixels.data.iter().map(|v| half::f16::from_f32(*v).to_bits()).collect();

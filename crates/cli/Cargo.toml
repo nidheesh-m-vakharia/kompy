@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wgpu.workspace = true
+image.workspace = true
 kompy-core.workspace = true
 kompy-render.workspace = true
 kompy-media.workspace = true

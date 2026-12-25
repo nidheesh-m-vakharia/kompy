@@ -25,7 +25,7 @@ impl Gpu {
         .context("no GPU adapter available")?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("kompy headless"),
-            required_features: adapter.features() & wgpu::Features::FLOAT32_FILTERABLE,
+            required_features: adapter.features() & crate::OPTIONAL_FEATURES,
             ..Default::default()
         }))
         .context("failed to create GPU device")?;

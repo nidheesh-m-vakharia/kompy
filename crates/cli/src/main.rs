@@ -1,5 +1,7 @@
 //! Headless Kompy: render frames, export, and the MCP agent bridge.
 
+mod bench;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,7 +19,8 @@ const USAGE: &str = "usage:
   kompy encoders                          (export codecs and the encoder each would use)
   kompy mcp [--project <dir>]             (stdio bridge to the running Kompy app's agent socket)
   kompy mcp --headless <project-dir>      (MCP server over stdio without the app; creates the project if missing)
-  kompy demo <project-dir> --image <file> (writes a sample image -> blur -> merge project)";
+  kompy demo <project-dir> --image <file> (writes a sample image -> blur -> merge project)
+  kompy bench                             (measures render latency and playback on this machine)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,6 +30,7 @@ fn main() -> Result<()> {
         Some("encoders") => encoders(),
         Some("mcp") => mcp(&args[1..]),
         Some("demo") => demo(&args[1..]),
+        Some("bench") => bench::run(),
         _ => bail!("{USAGE}"),
     }
 }
