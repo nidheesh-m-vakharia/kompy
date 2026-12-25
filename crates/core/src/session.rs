@@ -157,6 +157,13 @@ impl Session {
         &self.catalog
     }
 
+    /// Replaces the node kinds (effect files were added, edited or
+    /// removed). Existing nodes are kept even if their kind is gone; edits
+    /// to them then fail with a clear error.
+    pub fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = catalog;
+    }
+
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }

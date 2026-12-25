@@ -415,3 +415,32 @@ async fn set_keyframes_accepts_spring_easing() {
     let r = call(&h, "set_keyframes", json!({"node": "t", "param": "rotate", "keys": [{"frame": 0, "value": 0, "interp": "wobble"}]})).await;
     assert!(is_err(&r) && text(&r).contains("spring"), "{}", text(&r));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effect_files_create_render_update() {
+    let h = start().await;
+    let r = call(&h, "list_effects", json!({})).await;
+    assert!(!is_err(&r) && text(&r).contains("fx.plasma"), "{}", text(&r));
+
+    let code = "// @kompy name=\"Agent Pulse\" category=\"Stylize\" inputs=0\n// @param color tint = [0, 1, 0, 1]\n\
+                void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(tint.rgb, 1.0); }\n";
+    let r = call(&h, "create_effect", json!({"name": "Agent Pulse", "code": code})).await;
+    assert!(!is_err(&r) && text(&r).contains("\"compiles\": true") && text(&r).contains("fx.agent_pulse"), "{}", text(&r));
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    assert!(dir.join("effects/agent_pulse.glsl").exists());
+
+    let r = call(&h, "add_node", json!({"kind": "fx.agent_pulse", "id": "p"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "render_frame", json!({"node": "p", "frame": 0})).await;
+    assert!(!is_err(&r) && r.content.iter().any(|c| c.as_image().is_some()), "{}", text(&r));
+
+    // A broken update comes back with the file line.
+    let bad = code.replace("tint.rgb", "tnt.rgb");
+    let r = call(&h, "update_effect", json!({"effect": "agent_pulse", "code": bad})).await;
+    assert!(!is_err(&r) && text(&r).contains("\"compiles\": false") && text(&r).contains("\"line\": 3"), "{}", text(&r));
+    let r = call(&h, "update_effect", json!({"effect": "fx.plasma", "code": code})).await;
+    assert!(is_err(&r) && text(&r).contains("read-only"), "{}", text(&r));
+    let r = call(&h, "get_effect_source", json!({"effect": "fx.agent_pulse"})).await;
+    assert!(text(&r).contains("tnt.rgb"), "{}", text(&r));
+    kompy_render::fx::registry().set_project_dir(None);
+}

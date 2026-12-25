@@ -673,6 +673,16 @@ fn unique_audio_name(project: &Project, base: &str) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap()
 }
 
+/// A node's kind spec. A kind can disappear after it was added (an effect
+/// file removed or failing to load), so this is an error, not a panic.
+fn kind_spec<'a>(catalog: &'a Catalog, id: &str, kind: &str) -> Result<&'a crate::spec::NodeKindSpec, CommandError> {
+    catalog.get(kind).ok_or_else(|| {
+        CommandError(format!(
+            "node {id} uses the kind {kind:?}, which is not available (an effect file removed or failing to load?); restore it or delete the node"
+        ))
+    })
+}
+
 fn marker_names(project: &Project) -> String {
     if project.markers.is_empty() {
         "(none)".into()
@@ -703,7 +713,7 @@ fn connect(project: &mut Project, catalog: &Catalog, from: &str, to: &str, port:
     let from_id = resolve(project, from)?;
     let to_id = resolve(project, to)?;
     let to_node = &project.nodes[&to_id];
-    let spec = catalog.get(&to_node.kind).expect("node kinds are validated on add");
+    let spec = kind_spec(catalog, &to_id, &to_node.kind)?;
     let Some(port_spec) = spec.input(port) else {
         return err(format!("unknown input {port:?}; {} has inputs: {}", to_node.kind, spec.input_names()));
     };
@@ -737,7 +747,7 @@ fn prepare_keys(keys: &mut [Keyframe]) {
 }
 
 fn check_param(catalog: &Catalog, node: &Node, name: &str, value: &Param) -> Result<(), CommandError> {
-    let spec = catalog.get(&node.kind).expect("node kinds are validated on add");
+    let spec = kind_spec(catalog, &node.id, &node.kind)?;
     let Some(ps) = spec.param(name) else {
         return err(format!("unknown param {name:?} on {} ({}); valid params: {}", node.id, node.kind, spec.param_names()));
     };

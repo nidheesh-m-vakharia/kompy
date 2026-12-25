@@ -177,7 +177,7 @@ fn every_kind_renders_with_defaults() {
         .map(|k| (k.kind.clone(), k.inputs.iter().map(|p| p.name.clone()).collect::<Vec<_>>()))
         .collect();
     for (kind, ports) in kinds {
-        let id = format!("default_{kind}");
+        let id = format!("default_{}", kind.replace('.', "_"));
         let inputs: Vec<(&str, &str)> = ports.iter().filter(|p| *p != "mask" && *p != "scene").map(|p| (p.as_str(), "base")).collect();
         c.add(&id, &kind, &[], &inputs);
         let px = c.pixels(&id, 0, Encoding::LinearPremultiplied);

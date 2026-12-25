@@ -144,6 +144,8 @@ pub struct Kind {
     pub passes: Vec<PassSpec>,
     pub source: Option<Source>,
     pub maskable: bool,
+    /// A script-driven effect (shader file) instead of compute passes.
+    pub fx: Option<std::sync::Arc<crate::fx::Effect>>,
     shader: String,
     fields: Vec<Field>,
     uniform_size: usize,
@@ -218,6 +220,7 @@ impl Kind {
             passes: m.passes,
             source: m.source,
             maskable: m.maskable,
+            fx: None,
             shader: shader.to_string(),
             fields,
             uniform_size,
@@ -233,7 +236,27 @@ impl Kind {
     /// Whether the shader reads the frame time (so results differ per frame
     /// even when no param changes, e.g. animated noise).
     pub fn uses_frame(&self) -> bool {
-        self.shader.contains("P.frame")
+        match &self.fx {
+            Some(e) => e.uses_time(),
+            None => self.shader.contains("P.frame"),
+        }
+    }
+
+    /// A node kind for an effect file: its params and inputs, plus the
+    /// generic mask and mix.
+    pub fn from_effect(e: std::sync::Arc<crate::fx::Effect>) -> Result<Self> {
+        let spec = NodeKindSpec {
+            kind: e.kind.clone(),
+            label: e.label.clone(),
+            category: e.category.clone(),
+            doc: if e.doc.is_empty() { format!("Effect from {}.", e.location()) } else { e.doc.clone() },
+            inputs: e.inputs.clone(),
+            params: e.params.clone(),
+            output: Default::default(),
+        };
+        let mut kind = Kind::new(Manifest { spec, passes: Vec::new(), source: None, maskable: true }, "")?;
+        kind.fx = Some(e);
+        Ok(kind)
     }
 
     pub fn uniform_size(&self) -> usize {
@@ -390,6 +413,16 @@ pub fn load_kinds() -> Result<BTreeMap<String, Kind>> {
         }
         let kind = Kind::new(m, shader).with_context(|| format!("nodes/{folder}"))?;
         kinds.insert(folder.to_string(), kind);
+    }
+    // Effect files (built-in, user library, project) as `fx.*` kinds. A
+    // file that fails here is skipped; the registry reports why.
+    for e in crate::fx::registry().effects() {
+        match Kind::from_effect(e.clone()) {
+            Ok(k) => {
+                kinds.insert(e.kind.clone(), k);
+            }
+            Err(err) => log::warn!("effect {} skipped: {err:#}", e.location()),
+        }
     }
     Ok(kinds)
 }
