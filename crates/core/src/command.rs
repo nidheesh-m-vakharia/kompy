@@ -54,6 +54,15 @@ pub enum Command {
     SetTimeRange { node: String, time: Option<TimeRange> },
     SetBypass { node: String, bypass: bool },
     SetSettings { settings: Settings },
+    /// Adds a named marker, or moves an existing one.
+    SetMarker {
+        name: String,
+        frame: i64,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    DeleteMarker { name: String },
+    RenameMarker { name: String, to: String },
     /// Applies every command or none, as one undo step.
     Batch { commands: Vec<Command> },
 }
@@ -77,6 +86,9 @@ impl Command {
             Command::SetTimeRange { .. } => "Set time range".into(),
             Command::SetBypass { bypass, .. } => if *bypass { "Bypass" } else { "Enable" }.into(),
             Command::SetSettings { .. } => "Project settings".into(),
+            Command::SetMarker { name, frame, .. } => format!("Marker {name} @{frame}"),
+            Command::DeleteMarker { name } => format!("Delete marker {name}"),
+            Command::RenameMarker { name, to } => format!("Rename marker {name} to {to}"),
             Command::Batch { commands } => match commands.as_slice() {
                 [one] => one.label(),
                 _ => format!("{} edits", commands.len()),
@@ -279,6 +291,33 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             }
             project.settings = settings.clone();
         }
+        Command::SetMarker { name, frame, note } => {
+            if !valid_id(name) {
+                return err(format!("marker name {name:?} is invalid; use letters, digits, '_' or '-' (max 64), e.g. \"doc_lands\""));
+            }
+            let m = project.markers.entry(name.clone()).or_insert(crate::model::Marker { frame: *frame, note: String::new() });
+            m.frame = *frame;
+            if let Some(n) = note {
+                m.note = n.clone();
+            }
+        }
+        Command::DeleteMarker { name } => {
+            if project.markers.remove(name).is_none() {
+                return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
+            }
+        }
+        Command::RenameMarker { name, to } => {
+            if !valid_id(to) {
+                return err(format!("marker name {to:?} is invalid; use letters, digits, '_' or '-' (max 64)"));
+            }
+            if project.markers.contains_key(to) {
+                return err(format!("a marker named {to:?} already exists"));
+            }
+            let Some(m) = project.markers.remove(name) else {
+                return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
+            };
+            project.markers.insert(to.clone(), m);
+        }
         Command::Batch { commands } => {
             for (i, c) in commands.iter().enumerate() {
                 apply(project, catalog, c, out)
@@ -287,6 +326,14 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
         }
     }
     Ok(())
+}
+
+fn marker_names(project: &Project) -> String {
+    if project.markers.is_empty() {
+        "(none)".into()
+    } else {
+        project.markers.keys().cloned().collect::<Vec<_>>().join(", ")
+    }
 }
 
 fn valid_id(id: &str) -> bool {

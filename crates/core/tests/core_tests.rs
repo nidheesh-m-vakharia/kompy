@@ -328,3 +328,30 @@ fn ease_handles_round_trip() {
     assert!(anim::cubic_ease(anim::EASE_IN, 0.25) < 0.25);
     assert!(anim::cubic_ease(anim::EASE_OUT, 0.25) > 0.25);
 }
+
+#[test]
+fn markers_tempo_and_project_level_undo() {
+    let mut s = Session::new(catalog());
+    s.apply(Command::SetMarker { name: "doc_lands".into(), frame: 48, note: Some("doc hits the desk".into()) }, Actor::User).unwrap();
+    s.apply(Command::SetMarker { name: "doc_lands".into(), frame: 60, note: None }, Actor::Agent("a".into())).unwrap();
+    assert_eq!(s.project().marker_frame("doc_lands"), Some(60));
+    assert_eq!(s.project().markers["doc_lands"].note, "doc hits the desk");
+    // Undo covers project-level data, not just nodes.
+    s.undo(Actor::User);
+    assert_eq!(s.project().marker_frame("doc_lands"), Some(48));
+    s.undo(Actor::User);
+    assert!(s.project().markers.is_empty());
+    let e = s.apply(Command::SetMarker { name: "has space".into(), frame: 1, note: None }, Actor::User).unwrap_err();
+    assert!(e.0.contains("doc_lands"), "{e}");
+    let e = s.apply(Command::DeleteMarker { name: "nope".into() }, Actor::User).unwrap_err();
+    assert!(e.0.contains("markers: (none)"), "{e}");
+
+    // 96 BPM at 60 fps: 37.5 frames per beat; bar 2 beat 1 is beat 4.
+    let st = Settings { frame_rate: Rational::new(60, 1), tempo: Tempo { bpm: 96.0, beats_per_bar: 4, offset: 0 }, ..Default::default() };
+    assert!((st.frames_per_beat() - 37.5).abs() < 1e-9);
+    assert_eq!(st.bars_beats(150.0), (2, 1, 0.0));
+    assert!((st.frame_at_bar_beat(2, 1.0) - 150.0).abs() < 1e-9);
+    let (bar, beat, frac) = st.bars_beats(170.0);
+    assert_eq!((bar, beat), (2, 1));
+    assert!((frac - 20.0 / 37.5).abs() < 1e-9);
+}

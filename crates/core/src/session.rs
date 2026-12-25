@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::command::{Applied, Command, CommandError, apply};
 use crate::file::{self, FileError};
-use crate::model::{Node, NodeId, Project, Settings};
+use crate::model::{Node, NodeId, Project};
 use crate::spec::Catalog;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -30,7 +30,9 @@ impl Actor {
 #[derive(Clone, Debug, Default)]
 struct Changes {
     nodes: Vec<(NodeId, Option<Node>)>,
-    settings: Option<Settings>,
+    /// Every non-node part of the project (settings, markers and any later
+    /// project-level data), when it changed.
+    meta: Option<Project>,
 }
 
 impl Changes {
@@ -41,8 +43,9 @@ impl Changes {
                 None => project.nodes.remove(id),
             };
         }
-        if let Some(s) = &self.settings {
-            project.settings = s.clone();
+        if let Some(meta) = &self.meta {
+            let nodes = std::mem::take(&mut project.nodes);
+            *project = Project { nodes, ..meta.clone() };
         }
     }
 
@@ -192,7 +195,7 @@ impl Session {
         self.project = next;
         let label = cmd.label();
         let touched = after.touched();
-        let settings_changed = after.settings.is_some();
+        let settings_changed = after.meta.is_some();
 
         let merge = merge_key.is_some()
             && self.redo.is_empty()
@@ -205,8 +208,8 @@ impl Session {
                     top.before.nodes.push((id, node));
                 }
             }
-            if top.before.settings.is_none() {
-                top.before.settings = before.settings;
+            if top.before.meta.is_none() {
+                top.before.meta = before.meta;
             }
             for (id, node) in after.nodes {
                 match top.after.nodes.iter_mut().find(|(i, _)| *i == id) {
@@ -214,8 +217,8 @@ impl Session {
                     None => top.after.nodes.push((id, node)),
                 }
             }
-            if after.settings.is_some() {
-                top.after.settings = after.settings;
+            if after.meta.is_some() {
+                top.after.meta = after.meta;
             }
         } else {
             self.undo.push(Entry { actor: actor.clone(), label: label.clone(), merge_key, before, after });
@@ -232,7 +235,7 @@ impl Session {
         entry.before.restore(&mut self.project);
         let label = entry.label.clone();
         let touched = entry.before.touched();
-        let settings = entry.before.settings.is_some();
+        let settings = entry.before.meta.is_some();
         self.redo.push(entry);
         self.revision += 1;
         self.emit(EventKind::Undo, actor, label.clone(), touched, settings);
@@ -244,7 +247,7 @@ impl Session {
         entry.after.restore(&mut self.project);
         let label = entry.label.clone();
         let touched = entry.after.touched();
-        let settings = entry.after.settings.is_some();
+        let settings = entry.after.meta.is_some();
         self.undo.push(entry);
         self.revision += 1;
         self.emit(EventKind::Redo, actor, label.clone(), touched, settings);
@@ -311,9 +314,10 @@ fn diff(old: &Project, new: &Project) -> (Changes, Changes) {
             after.nodes.push((id.clone(), Some(m.clone())));
         }
     }
-    if old.settings != new.settings {
-        before.settings = Some(old.settings.clone());
-        after.settings = Some(new.settings.clone());
+    let (old_meta, new_meta) = (old.without_nodes(), new.without_nodes());
+    if old_meta != new_meta {
+        before.meta = Some(old_meta);
+        after.meta = Some(new_meta);
     }
     (before, after)
 }
