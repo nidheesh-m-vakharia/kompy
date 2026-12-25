@@ -333,6 +333,19 @@ fn node_panel(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Contex
                         ws.apply(Command::SetBypass { node: bypass_id.clone(), bypass: !b }, None, cx);
                     })),
             )
+            .child({
+                let lock_id = n.id.clone();
+                Button::new("lock")
+                    .ghost()
+                    .small()
+                    .icon(theme::ricon(if n.locked { "lock" } else { "unlock" }))
+                    .toggled(n.locked)
+                    .tooltip(if n.locked { "Locked: nobody (including agents) can change it. Click to unlock" } else { "Lock so agents and edits cannot change it" })
+                    .on_click(window.listener_for(&entity, move |ws, _, _, cx| {
+                        let l = ws.project.nodes.get(&lock_id).is_some_and(|n| n.locked);
+                        ws.apply(Command::SetLock { node: lock_id.clone(), locked: !l }, None, cx);
+                    }))
+            })
             .child(Button::new("node-menu").ghost().small().icon(theme::ricon("ellipsis")).dropdown_menu(|menu, _, _| {
                 menu.menu_with_icon("Connect to viewer", theme::ricon("eye"), Box::new(ConnectViewer))
                     .menu_with_icon("Duplicate", theme::ricon("duplicate"), Box::new(Duplicate))
@@ -356,8 +369,18 @@ fn node_panel(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Contex
     if !spec.params.is_empty() {
         body.push(heading("Parameters"));
     }
-    for p in &spec.params {
-        body.push(param_row(ws, &n, p, window, cx));
+    let rows: Vec<AnyElement> = spec.params.iter().map(|p| param_row(ws, &n, p, window, cx)).collect();
+    if n.locked {
+        // Read-only: dim the fields and block input over them.
+        body.push(
+            div()
+                .relative()
+                .child(div().opacity(0.5).children(rows))
+                .child(div().id("locked-overlay").absolute().top_0().left_0().size_full().occlude().cursor_not_allowed())
+                .into_any_element(),
+        );
+    } else {
+        body.extend(rows);
     }
     if !spec.inputs.is_empty() {
         body.push(heading("Inputs"));
@@ -388,7 +411,7 @@ fn node_panel(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Contex
 const FRAME_RATES: &[(&str, i64, i64)] =
     &[("23.976", 24000, 1001), ("24", 24, 1), ("25", 25, 1), ("29.97", 30000, 1001), ("30", 30, 1), ("50", 50, 1), ("59.94", 60000, 1001), ("60", 60, 1)];
 
-fn project_panel(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+fn project_panel(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
     let entity = cx.entity();
     let s = ws.project.settings.clone();
     let setting = |name: &str| Field { node: None, param: name.into(), comp: 0, min: Some(1.0), max: Some(16384.0), int: true };
@@ -437,8 +460,14 @@ fn project_panel(ws: &mut Workspace, cx: &mut Context<Workspace>) -> Vec<AnyElem
             .child(div().w(px(56.0)).text_color(theme::gray(9)).child(format!("{secs:.2}s")))
             .into_any_element(),
         row("Precision").child(precision).into_any_element(),
-        heading("History"),
+        row("Tempo")
+            .child(number(ws, Field { node: None, param: "bpm".into(), comp: 0, min: Some(1.0), max: Some(999.0), int: false }, Some("BPM"), cx))
+            .child(number(ws, Field { node: None, param: "beats_per_bar".into(), comp: 0, min: Some(1.0), max: Some(32.0), int: true }, Some("/bar"), cx))
+            .into_any_element(),
+        heading("Versions"),
     ];
+    body.extend(crate::comments::versions_section(ws, window, cx));
+    body.push(heading("History"));
     let history = ws.session.lock().history();
     for (i, item) in history.iter().enumerate().rev().take(60) {
         let agent = item.actor.is_agent();
@@ -471,7 +500,7 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
             let id = ws.selection.first().unwrap().clone();
             node_panel(ws, &id, window, cx)
         }
-        0 => project_panel(ws, cx),
+        0 => project_panel(ws, window, cx),
         n => vec![div().p_3().text_color(theme::gray(10)).child(format!("{n} nodes selected")).into_any_element()],
     };
     div().id("inspector").size_full().flex().flex_col().bg(theme::gray(2)).border_l_1().border_color(theme::gray(4)).overflow_y_scroll().pb_4().children(body)

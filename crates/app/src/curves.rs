@@ -375,6 +375,9 @@ fn key_menu(cx: &mut Context<Workspace>) -> impl Fn(gpui_component::menu::PopupM
             .item(item("Ease in", Interp::Bezier, Some(EASE_IN)))
             .item(item("Ease out", Interp::Bezier, Some(EASE_OUT)))
             .item(item("Ease in-out", Interp::Bezier, Some(EASE_IN_OUT)))
+            .item(item("Overshoot", Interp::Bezier, Some(kompy_core::anim::EASE_BACK_OUT)))
+            .item(item("Spring", Interp::Spring, Some([0.5, 0.0, 0.0, 0.0])))
+            .item(item("Spring (bouncy)", Interp::Spring, Some([0.8, 0.0, 0.0, 0.0])))
             .separator()
             .item(PopupMenuItem::new("Fit view").on_click(window.listener_for(&entity, |ws, _, _, cx| {
                 ws.tl.curve_window = None;
@@ -561,6 +564,15 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         if let Some(p) = diamond(c, 4.5) {
                             window.paint_path(p, fill);
                         }
+                    }
+                    Interp::Spring => {
+                        window.paint_quad(
+                            gpui::PaintQuad::new(Bounds::new(point(c.x - px(5.0), c.y - px(5.0)), size(px(10.0), px(10.0))))
+                                .corner_radii(px(5.0))
+                                .background(theme::gray(2))
+                                .border_widths(px(2.0))
+                                .border_color(fill),
+                        );
                     }
                     Interp::Hold | Interp::Bezier => {
                         let r = if m.interp == Interp::Bezier { px(5.0) } else { px(1.0) };

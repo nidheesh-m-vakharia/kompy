@@ -75,6 +75,44 @@ pub enum Command {
     RenameMarker { name: String, to: String },
     /// Replaces the project's style-lock rules (checked by `check`).
     SetStyle { style: crate::model::StyleRules },
+    // ---- collaboration: marker attachments, locks, comments, versions ----
+    /// Attaches the keyframe at `frame` to `marker` (moving it onto the
+    /// marker's frame), or detaches it when `marker` is null.
+    AttachKeyframe {
+        node: String,
+        param: String,
+        frame: i64,
+        #[serde(default)]
+        marker: Option<String>,
+    },
+    /// Locks or unlocks a node. Only the person may unlock.
+    SetLock { node: String, locked: bool },
+    /// Pins a comment to a frame (and optionally a node). `author` is
+    /// filled in by the session from who applies the command.
+    AddComment {
+        #[serde(default)]
+        id: Option<String>,
+        frame: i64,
+        #[serde(default)]
+        node: Option<String>,
+        text: String,
+        #[serde(default)]
+        author: String,
+    },
+    ReplyComment {
+        id: String,
+        text: String,
+        #[serde(default)]
+        author: String,
+    },
+    ResolveComment {
+        id: String,
+        #[serde(default = "yes")]
+        resolved: bool,
+    },
+    DeleteComment { id: String },
+    /// Replaces the whole project (restoring a saved version) as one edit.
+    ReplaceProject { label: String, project: Box<Project> },
     /// Applies every command or none, as one undo step.
     Batch { commands: Vec<Command> },
 }
@@ -108,6 +146,14 @@ impl Command {
             Command::ClearOverride { param, layout, .. } => format!("Reset {param} in {layout}"),
             Command::RenameMarker { name, to } => format!("Rename marker {name} to {to}"),
             Command::SetStyle { .. } => "Style rules".into(),
+            Command::AttachKeyframe { param, marker: Some(m), .. } => format!("Attach {param} key to {m}"),
+            Command::AttachKeyframe { param, marker: None, .. } => format!("Detach {param} key"),
+            Command::SetLock { locked, .. } => if *locked { "Lock" } else { "Unlock" }.into(),
+            Command::AddComment { .. } => "Comment".into(),
+            Command::ReplyComment { .. } => "Reply".into(),
+            Command::ResolveComment { resolved, .. } => if *resolved { "Resolve comment" } else { "Reopen comment" }.into(),
+            Command::DeleteComment { .. } => "Delete comment".into(),
+            Command::ReplaceProject { label, .. } => label.clone(),
             Command::Batch { commands } => match commands.as_slice() {
                 [one] => one.label(),
                 _ => format!("{} edits", commands.len()),
@@ -157,6 +203,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 time: None,
                 bypass: false,
                 overrides: BTreeMap::new(),
+                locked: false,
             };
             for (pname, value) in params {
                 check_param(catalog, &node, pname, value)?;
@@ -221,6 +268,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                     value: value.clone(),
                     interp: interp.unwrap_or_default(),
                     ease: ease.unwrap_or_else(default_ease),
+                    marker: None,
                 }),
             }
             keys.sort_by_key(|k| k.frame);
@@ -320,10 +368,11 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 return err(format!("marker name {name:?} is invalid; use letters, digits, '_' or '-' (max 64), e.g. \"doc_lands\""));
             }
             let m = project.markers.entry(name.clone()).or_insert(crate::model::Marker { frame: *frame, note: String::new() });
-            m.frame = *frame;
             if let Some(n) = note {
                 m.note = n.clone();
             }
+            // Moving a marker moves everything attached to it.
+            project.retime_marker(name, *frame).map_err(CommandError)?;
         }
         Command::SetStyle { style } => {
             if !(0.0..=2.0).contains(&style.palette_tolerance) {
@@ -335,6 +384,12 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             if project.markers.remove(name).is_none() {
                 return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
             }
+            // Attached keys keep their frames.
+            for_each_key(project, |k| {
+                if k.marker.as_deref() == Some(name.as_str()) {
+                    k.marker = None;
+                }
+            });
         }
         Command::RenameMarker { name, to } => {
             if !valid_id(to) {
@@ -347,6 +402,84 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
             };
             project.markers.insert(to.clone(), m);
+            for_each_key(project, |k| {
+                if k.marker.as_deref() == Some(name.as_str()) {
+                    k.marker = Some(to.clone());
+                }
+            });
+        }
+        Command::AttachKeyframe { node, param, frame, marker } => {
+            let id = resolve(project, node)?;
+            let target = match marker {
+                Some(m) => Some(project.marker_frame(m).ok_or_else(|| {
+                    CommandError(format!("no marker named {m:?}; markers: {}", marker_names(project)))
+                })?),
+                None => None,
+            };
+            let n = project.nodes.get_mut(&id).unwrap();
+            let Some(Param::Animated { keys }) = n.params.get_mut(param) else {
+                return err(format!("param {param:?} on {id} has no keyframes"));
+            };
+            let Some(k) = keys.iter_mut().find(|k| k.frame == *frame) else {
+                let frames: Vec<String> = keys.iter().map(|k| k.frame.to_string()).collect();
+                return err(format!("no keyframe at frame {frame} on {id}.{param}; keyframes are at {}", frames.join(", ")));
+            };
+            k.marker = marker.clone();
+            if let Some(f) = target {
+                k.frame = f;
+            }
+            keys.sort_by_key(|k| k.frame);
+            if keys.windows(2).any(|w| w[0].frame == w[1].frame) {
+                return err(format!("{id}.{param} already has a keyframe on the marker's frame; delete it or attach that one instead"));
+            }
+        }
+        Command::SetLock { node, locked } => {
+            let id = resolve(project, node)?;
+            project.nodes.get_mut(&id).unwrap().locked = *locked;
+        }
+        Command::AddComment { id, frame, node, text, author } => {
+            if text.trim().is_empty() {
+                return err("comment text must not be empty");
+            }
+            let node = match node {
+                Some(n) => Some(resolve(project, n)?),
+                None => None,
+            };
+            let id = id.clone().unwrap_or_else(|| new_id("c"));
+            if project.comments.iter().any(|c| c.id == id) {
+                return err(format!("comment id {id:?} already exists"));
+            }
+            project.comments.push(crate::model::Comment {
+                id,
+                frame: *frame,
+                node,
+                author: author.clone(),
+                text: text.clone(),
+                resolved: false,
+                replies: Vec::new(),
+            });
+        }
+        Command::ReplyComment { id, text, author } => {
+            let c = find_comment(project, id)?;
+            c.replies.push(crate::model::Reply { author: author.clone(), text: text.clone() });
+        }
+        Command::ResolveComment { id, resolved } => {
+            find_comment(project, id)?.resolved = *resolved;
+        }
+        Command::DeleteComment { id } => {
+            let before = project.comments.len();
+            project.comments.retain(|c| c.id != *id);
+            if project.comments.len() == before {
+                return err(format!("no comment with id {id:?}"));
+            }
+        }
+        Command::ReplaceProject { project: next, .. } => {
+            for node in next.nodes.values() {
+                if catalog.get(&node.kind).is_none() {
+                    return err(format!("node {} has unknown kind {:?}; this build knows: {}", node.id, node.kind, catalog.kind_names()));
+                }
+            }
+            *project = (**next).clone();
         }
         Command::AddLayout { name, width, height } => {
             if !valid_id(name) || name == "base" {
@@ -432,6 +565,27 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
         }
     }
     Ok(())
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn for_each_key(project: &mut Project, mut f: impl FnMut(&mut Keyframe)) {
+    for n in project.nodes.values_mut() {
+        for p in n.params.values_mut() {
+            if let Param::Animated { keys } = p {
+                keys.iter_mut().for_each(&mut f);
+            }
+        }
+    }
+}
+
+fn find_comment<'a>(project: &'a mut Project, id: &str) -> Result<&'a mut crate::model::Comment, CommandError> {
+    let ids: Vec<String> = project.comments.iter().map(|c| c.id.clone()).collect();
+    project.comments.iter_mut().find(|c| c.id == id).ok_or_else(|| {
+        CommandError(format!("no comment with id {id:?}; comments: {}", if ids.is_empty() { "(none)".into() } else { ids.join(", ") }))
+    })
 }
 
 fn marker_names(project: &Project) -> String {

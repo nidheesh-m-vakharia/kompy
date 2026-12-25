@@ -2,6 +2,7 @@
 
 mod actions;
 mod assets;
+mod comments;
 mod curves;
 mod export_ui;
 mod graph;

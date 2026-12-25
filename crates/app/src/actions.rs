@@ -27,6 +27,8 @@ actions!(
         LastFrame,
         ViewerFit,
         ViewerActualSize,
+        AddMarker,
+        ToggleBeatRuler,
         Export,
     ]
 );
