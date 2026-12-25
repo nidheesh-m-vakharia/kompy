@@ -12,4 +12,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: brew install ffmpeg
       - run: cargo build --workspace --locked
-      - run: cargo test --workspace --locked
+      # No GPU needed: document model, file format, video decode, export validation.
+      - run: cargo test --locked -p kompy-core -p kompy-media
+      # Render, agent and CLI tests need a Metal device. Hosted macOS runners
+      # may not expose one; a missing adapter fails with "no GPU adapter
+      # available", so this step does not block the build.
+      - name: GPU tests (render, agent, acceptance)
+        continue-on-error: true
+        run: cargo test --locked -p kompy-render -p kompy-agent -p kompy

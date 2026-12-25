@@ -3773,6 +3773,7 @@ dependencies = [
  "kompy-media",
  "kompy-render",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
