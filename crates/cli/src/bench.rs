@@ -165,6 +165,10 @@ pub fn run() -> Result<()> {
         None
     };
 
+    // Keep the project (with the video) for measuring the app during playback.
+    let saved = dir.join("bench.kompy");
+    s.save(Some(&saved))?;
+
     let (c50, c90, cmax) = stats(change);
     let (h50, h90, _) = stats(half);
     let (p50, p90, _) = stats(per);
@@ -181,6 +185,7 @@ pub fn run() -> Result<()> {
         "playback 1080p (animated rotation: 4 of 10 nodes re-render per frame): {:.1} fps ({p50:.2} ms median, {p90:.2} ms p90)",
         150.0 / play.as_secs_f64()
     );
+    println!("project saved to {} (open it with KOMPY_PERF=play kompy-app)", saved.display());
     if let Some(fps) = video_fps {
         println!("playback 1080p30 H.264 video through the full graph (all 10 nodes per frame): {fps:.1} fps");
     }

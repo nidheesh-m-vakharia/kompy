@@ -62,6 +62,8 @@ pub struct TimelineState {
     pub curve_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The curve the person last touched (param, component), drawn on top.
     pub active_curve: Option<(String, usize)>,
+    /// Scroll position of the layer rows (they are windowed).
+    pub rows_scroll: gpui::ScrollHandle,
 }
 
 impl TimelineState {
@@ -74,6 +76,7 @@ impl TimelineState {
             curve_window: None,
             curve_bounds: Rc::new(Cell::new(Bounds::default())),
             active_curve: None,
+            rows_scroll: gpui::ScrollHandle::new(),
         }
     }
 }
@@ -498,8 +501,65 @@ fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspa
     let project = ws.project.clone();
     let mut nodes: Vec<&Node> = project.nodes.values().collect();
     nodes.sort_by(|a, b| a.position[1].total_cmp(&b.position[1]).then(a.position[0].total_cmp(&b.position[0])));
-    let mut rows: Vec<AnyElement> = Vec::new();
+    // Row descriptors first (cheap); elements only for the visible window.
+    enum Row<'a> {
+        Layer(&'a Node),
+        Param(&'a Node, &'a String, &'a kompy_core::Param),
+    }
+    let mut descs: Vec<Row> = Vec::new();
     for n in nodes {
+        descs.push(Row::Layer(n));
+        if ws.selection.contains(&n.id) {
+            for (name, p) in &n.params {
+                if p.is_animated() {
+                    descs.push(Row::Param(n, name, p));
+                }
+            }
+        }
+    }
+    let heights: Vec<f32> = descs.iter().map(|r| if matches!(r, Row::Layer(_)) { ROW_H } else { ROW_H - 2.0 }).collect();
+    let vis = crate::virtual_rows::visible(&heights, &ws.tl.rows_scroll, 4);
+    let mut rows: Vec<AnyElement> = vec![crate::virtual_rows::spacer(vis.top).into_any_element()];
+    for desc in &descs[vis.range.clone()] {
+        let n = match desc {
+            Row::Layer(n) => *n,
+            Row::Param(n, name, p) => {
+                let (n, name, p) = (*n, *name, *p);
+                let markers: Vec<AnyElement> = p
+                    .keys()
+                    .iter()
+                    .map(|k| {
+                        let r = KeyRef { node: n.id.clone(), param: name.clone(), frame: k.frame };
+                        key_marker(ws, format!("pk-{}-{name}-{}", n.id, k.frame), key_pos(k.frame), vec![r], k.interp, cx)
+                    })
+                    .collect();
+                rows.push(
+                    div()
+                        .h(px(ROW_H - 2.0))
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme::gray(3))
+                        .child(
+                            div()
+                                .w(px(LABEL_W))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .pl(px(34.0))
+                                .border_r_1()
+                                .border_color(theme::gray(4))
+                                .child(theme::icon("stopwatch", 12.0, theme::gray(10)))
+                                .child(div().text_color(theme::gray(10)).child(name.clone())),
+                        )
+                        .child(div().flex_1().h_full().relative().mx_3().children(markers))
+                        .into_any_element(),
+                );
+                continue;
+            }
+        };
         let selected = ws.selection.contains(&n.id);
         let range = n.time.unwrap_or(TimeRange { start: 0, end: dur, offset: 0 });
         let (a, b) = (pos(range.start), pos(range.end));
@@ -602,53 +662,14 @@ fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspa
                 )
                 .into_any_element(),
         );
-        // Expanded param rows for the selected layer.
-        if selected {
-            for (name, p) in &n.params {
-                if !p.is_animated() {
-                    continue;
-                }
-                let markers: Vec<AnyElement> = p
-                    .keys()
-                    .iter()
-                    .map(|k| {
-                        let r = KeyRef { node: n.id.clone(), param: name.clone(), frame: k.frame };
-                        key_marker(ws, format!("pk-{}-{name}-{}", n.id, k.frame), key_pos(k.frame), vec![r], k.interp, cx)
-                    })
-                    .collect();
-                rows.push(
-                    div()
-                        .h(px(ROW_H - 2.0))
-                        .flex()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(theme::gray(3))
-                        .child(
-                            div()
-                                .w(px(LABEL_W))
-                                .h_full()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .pl(px(34.0))
-                                .border_r_1()
-                                .border_color(theme::gray(4))
-                                .child(theme::icon("stopwatch", 12.0, theme::gray(10)))
-                                .child(div().text_color(theme::gray(10)).child(name.clone())),
-                        )
-                        .child(div().flex_1().h_full().relative().mx_3().children(markers))
-                        .into_any_element(),
-                );
-            }
-        }
     }
-    let empty = rows.is_empty();
+    rows.push(crate::virtual_rows::spacer(vis.bottom).into_any_element());
+    let empty = descs.is_empty();
     div()
         .flex_1()
         .min_h_0()
         .relative()
-        .child(div().id("tl-rows").size_full().overflow_y_scroll().children(rows).when(empty, |d| {
+        .child(div().id("tl-rows").size_full().overflow_y_scroll().track_scroll(&ws.tl.rows_scroll).children(rows).when(empty, |d| {
             d.child(div().p_3().text_color(theme::gray(9)).child("Layers appear here as you add nodes"))
         }))
         .child(

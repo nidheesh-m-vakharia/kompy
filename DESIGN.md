@@ -303,8 +303,14 @@ migrations, atomic save and autosave. Headless image, blur, merge to PNG.
 **M3, graph canvas, inspector, viewer: works, with gaps.** Infinite canvas
 (pan, zoom, snapping to a grid, marquee, wire dragging, context menus),
 component-based inspector, viewer with zoom and pan, resizable panels,
-command palette. Gaps: no on-canvas transform handles or path editing in the
-viewer yet; snapping is grid-only (no alignment guides).
+command palette, and Figma-style viewer tools: Move (point handles, a
+transform gizmo for translate/scale/rotate), Hand, Pen (bezier masks),
+Rectangle/Ellipse (shapes, or masks with Alt) and Text, with path point
+editing and snapping to the frame. Gaps: graph snapping is grid-only (no
+alignment guides); clicking the viewer does not pick the layer under the
+cursor; the pen makes closed masks only. The viewer tools and keyframe
+gestures compile, launch and are unit-tested, but have not been exercised by
+hand.
 
 **M4, MCP server with frame rendering: works.** 22 tools over rmcp; the app
 listens on a per-user Unix socket, `kompy mcp` bridges stdio to it, and
@@ -312,12 +318,15 @@ listens on a per-user Unix socket, `kompy mcp` bridges stdio to it, and
 undoable. Gap: no in-app prompt to approve a path outside the project (the
 approvals file and API exist).
 
-**M5, video input, timeline, keyframes: partly.** Video and image-sequence
-input through ffmpeg (seek, rational frame rates, time offsets), layer bars
-with trim and slide, keyframes with hold/linear/bezier interpolation, key
-rows for the selected layer. Gaps: keyframes cannot yet be dragged in time
-or have their interpolation changed in the UI, and there is no curve editor.
-Audio is only passed through on export (re-encoded), not played.
+**M5, video input, timeline, keyframes: works, with gaps.** Video and
+image-sequence input through ffmpeg (seek, rational frame rates, time
+offsets, decode-ahead), layer bars with trim and slide, keyframes with
+hold/linear/bezier interpolation, dope-sheet rows with selectable,
+draggable keys and interpolation/ease menus, and a Curves view with
+draggable keys and bezier ease handles. Gaps: the shared ruler does not
+follow the curve editor's zoom; no box selection of keys; one ease per key
+applies to all components of a point or color. Audio is only passed through
+on export (re-encoded), not played.
 
 **M6, masks, shapes, SVG, effects library: works, with gaps.** Rectangle,
 ellipse and bezier masks (SDF feather and expansion, invert, combine modes,
@@ -335,12 +344,24 @@ some players; WebP is lossless only; GIF alpha is 1-bit. In a debug build a
 30-frame 1080p render (text, matte, glow over video) downscaled to 640x360
 H.265 took 9.4 s; release-build export speed is not yet measured.
 
-**M8, performance pass: not done.** None of the targets (500-node canvas at
-60 fps, 33 ms parameter-to-preview, 1080p30 playback, sub-second cold start)
-has been measured yet. What exists: incremental re-render by content hash,
-texture pool with an LRU budget, a background render thread with
-latest-wins requests, half resolution while dragging values, culling of
-offscreen graph nodes.
+**M8, performance pass: done; all targets met.** Release build, Apple M4 Pro
+(14-core CPU, 20-core GPU class), 24 GB, macOS 26.6. Reproduce with
+`kompy bench` and `KOMPY_PERF=1 kompy-app <project>` (or `KOMPY_PERF=play`).
+
+| Target | Measured |
+| --- | --- |
+| 60 fps UI, 500 nodes on the canvas | 60.0 fps (vsync-locked), interval p95 17.0 ms, while panning continuously with all 500 nodes in view |
+| 60 fps UI during render | 60.0 fps while the viewer re-renders 1080p H.264 video through a 10-node graph every frame |
+| Param change to 1080p preview < 33 ms (10 nodes) | median 2.8-4.2 ms, p90 under 11 ms, max 13 ms (GPU work complete); half-res preview median 1.3 ms |
+| Real-time 1080p30 playback of that graph | 175 fps with mid-graph animation (4 of 10 nodes per frame); 56-58 fps with 1080p H.264 video decoded through all 10 nodes |
+| Cold start < 1 s | 0.35-0.50 s from launch to first viewer frame (500-node project and the video project), with a warm shader cache; the first launch after a fresh build spends about 1.5 s compiling Metal shaders |
+
+What made the difference: mid-render cache eviction (a 500-node render no
+longer holds every intermediate texture; first frame 3.3 s to 0.35 s);
+windowed layer and timeline lists, two batched wire paths, and
+level-of-detail node cards when zoomed out (UI 1.7 fps to 60 fps on the
+500-node project); video frames uploaded as raw 16-bit bytes to
+Rgba16Unorm with a decode-ahead thread (video playback 34 to 56 fps).
 
 **Acceptance ("done when").** `crates/agent/tests/acceptance.rs` drives the
 whole scenario over MCP from an empty project: video plate, text, an

@@ -173,15 +173,19 @@ pub fn left(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
                     })),
             ),
         )
-        .child(div().id("left-body").flex_1().overflow_y_scroll().pb_4().child(body))
+        .child(div().id("left-body").flex_1().overflow_y_scroll().track_scroll(&ws.left_scroll).pb_4().child(body))
 }
 
 fn layers(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     let session = ws.session.lock();
     let mut nodes: Vec<_> = ws.project.nodes.values().collect();
     nodes.sort_by(|a, b| a.position[1].total_cmp(&b.position[1]).then(a.position[0].total_cmp(&b.position[0])));
-    let rows: Vec<_> = nodes
-        .into_iter()
+    let empty = nodes.is_empty();
+    // Rows are 28px plus the 2px top padding; only visible ones are built.
+    let vis = crate::virtual_rows::visible(&vec![28.0; nodes.len()], &ws.left_scroll, 6);
+    let (top, bottom) = (vis.top, vis.bottom);
+    let rows: Vec<_> = nodes[vis.range]
+        .iter()
         .map(|n| {
             let id = n.id.clone();
             let selected = ws.selection.contains(&n.id);
@@ -208,12 +212,13 @@ fn layers(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
         })
         .collect();
     drop(session);
-    let empty = rows.is_empty();
     div()
         .pt_2()
         .flex()
         .flex_col()
+        .child(crate::virtual_rows::spacer(top))
         .children(rows)
+        .child(crate::virtual_rows::spacer(bottom))
         .when(empty, |d| d.child(div().px_4().py_2().text_color(theme::gray(9)).child("No layers yet. Add a node or import media.")))
 }
 

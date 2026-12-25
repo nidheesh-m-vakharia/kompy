@@ -111,6 +111,7 @@ pub struct Workspace {
     pub viewer_pan: Point<f32>,
     pub viewer_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub left_tab: usize,
+    pub left_scroll: gpui::ScrollHandle,
     /// Timeline keyframe selection, gestures and curve-editor view.
     pub tl: crate::timeline::TimelineState,
     /// On-canvas viewer tools (see viewer_tools).
@@ -189,6 +190,7 @@ impl Workspace {
             viewer_pan: point(0.0, 0.0),
             viewer_bounds: Rc::new(Cell::new(Bounds::default())),
             left_tab: 0,
+            left_scroll: gpui::ScrollHandle::new(),
             tl: crate::timeline::TimelineState::new(cx),
             tools: Default::default(),
             export_form: None,
@@ -1039,6 +1041,9 @@ pub fn trim_num(x: f64) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let perf_start = self.perf.as_mut().map(|p| p.frame_start());
+        if perf_start.is_some() && self.playing.is_none() && std::env::var("KOMPY_PERF").as_deref() == Ok("play") {
+            self.toggle_play(cx);
+        }
         if perf_start.is_some() {
             // Keep the canvas moving so every frame repaints every node.
             self.pan.x += if (self.revision + self.gesture_seq) % 2 == 0 { 0.5 } else { -0.5 };

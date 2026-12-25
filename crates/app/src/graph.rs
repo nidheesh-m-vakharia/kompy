@@ -84,6 +84,14 @@ pub fn finish_marquee(ws: &mut Workspace, start: Point<Pixels>, now: Point<Pixel
     ws.selection.extend(hits);
 }
 
+/// Appends one wire (a horizontal-tangent cubic) as a subpath.
+fn add_wire(b: &mut PathBuilder, from: Point<f32>, to: Point<f32>, origin: Point<Pixels>) {
+    let o = |p: Point<f32>| point(origin.x + px(p.x), origin.y + px(p.y));
+    let dx = ((to.x - from.x).abs() * 0.5).max(40.0);
+    b.move_to(o(from));
+    b.cubic_bezier_to(o(to), o(point(from.x + dx, from.y)), o(point(to.x - dx, to.y)));
+}
+
 fn wire(from: Point<f32>, to: Point<f32>, origin: Point<Pixels>, width: f32) -> Option<gpui::Path<Pixels>> {
     let o = |p: Point<f32>| point(origin.x + px(p.x), origin.y + px(p.y));
     let dx = ((to.x - from.x).abs() * 0.5).max(40.0);
@@ -110,7 +118,14 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
         for (i, port) in spec.inputs.iter().enumerate() {
             if let Some(src) = n.inputs.get(&port.name).and_then(|l| ws.project.nodes.get(&l.node)) {
                 let selected = ws.selection.contains(&n.id) || ws.selection.contains(&src.id);
-                wires.push((output_port_pos(ws, src), input_port_pos(ws, n, i), selected));
+                let (a, c) = (output_port_pos(ws, src), input_port_pos(ws, n, i));
+                // Cull wires whose bounding box misses the canvas.
+                let (x0, x1) = (a.x.min(c.x) - 80.0, a.x.max(c.x) + 80.0);
+                let (y0, y1) = (a.y.min(c.y), a.y.max(c.y));
+                if x1 < 0.0 || y1 < 0.0 || x0 > cw || y0 > ch {
+                    continue;
+                }
+                wires.push((a, c, selected));
             }
         }
     }
@@ -144,9 +159,17 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
                     y += step;
                 }
             }
-            for (a, c, sel) in &wires {
-                if let Some(p) = wire(*a, *c, bounds.origin, if *sel { 2.0 } else { 1.5 }) {
-                    window.paint_path(p, if *sel { theme::gray(11) } else { theme::wire() });
+            // Two paths in total (unselected, selected): one tessellation and
+            // draw each instead of one per wire.
+            for selected in [false, true] {
+                let mut b = PathBuilder::stroke(px(if selected { 2.0 } else { 1.5 }));
+                let mut any = false;
+                for (a, c, _) in wires.iter().filter(|w| w.2 == selected) {
+                    add_wire(&mut b, *a, *c, bounds.origin);
+                    any = true;
+                }
+                if any && let Ok(p) = b.build() {
+                    window.paint_path(p, if selected { theme::gray(11) } else { theme::wire() });
                 }
             }
             if let Some((a, c)) = pending
@@ -221,6 +244,25 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
         }))
 }
 
+/// Press on a node: select it (shift toggles) and start moving the selection.
+fn press_node(ws: &mut Workspace, id: &str, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.stop_propagation();
+    window.focus(&ws.focus, cx);
+    ws.edit = None;
+    if ev.modifiers.shift {
+        if !ws.selection.remove(id) {
+            ws.selection.insert(id.to_string());
+        }
+    } else if !ws.selection.contains(id) {
+        ws.selection = [id.to_string()].into();
+    }
+    let origins = ws.selection.iter().filter_map(|s| ws.project.nodes.get(s).map(|n| (s.clone(), n.position))).collect();
+    let key = ws.next_gesture();
+    ws.drag = Drag::MoveNodes { start: ev.position, origins, key, moved: false };
+    ws.request_render();
+    cx.notify();
+}
+
 fn node_view(
     ws: &Workspace,
     n: &Node,
@@ -236,6 +278,26 @@ fn node_view(
     let kind_label = spec.map(|s| s.label.clone()).unwrap_or_else(|| n.kind.clone());
     let id = n.id.clone();
     let show_text = z > 0.35;
+
+    // Zoomed out: one card per node (no ports, labels or shadow) keeps a
+    // 500-node overview cheap to lay out and paint.
+    if z < 0.45 {
+        return div()
+            .id(gpui::SharedString::from(format!("node-{}", n.id)))
+            .absolute()
+            .left(px(p.x))
+            .top(px(p.y))
+            .w(px(NODE_W * z))
+            .h(px(h * z))
+            .rounded(px(8.0 * z))
+            .bg(theme::gray(3))
+            .border_1()
+            .border_color(if selected { theme::gray(12) } else { theme::gray(6) })
+            .when(n.bypass, |d| d.opacity(0.45))
+            .child(div().h(px(HEADER_H * z)).border_b_1().border_color(theme::gray(5)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |ws, ev: &MouseDownEvent, window, cx| press_node(ws, &id, ev, window, cx)))
+            .into_any_element();
+    }
 
     let mut ports = Vec::new();
     if let Some(spec) = spec {
@@ -305,7 +367,7 @@ fn node_view(
         .border_color(if selected { theme::gray(12) } else { theme::gray(6) })
         .when(n.bypass, |d| d.opacity(0.45))
         .text_size(px(12.0 * z))
-        .shadow_lg()
+        .when(z >= 0.7, |d| d.shadow_lg())
         .child(
             div()
                 .h(px(HEADER_H * z))
@@ -325,24 +387,7 @@ fn node_view(
                 .when(!show_text, |d| d.child(div().flex_1()))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&ws.focus, cx);
-                        ws.edit = None;
-                        if ev.modifiers.shift {
-                            if !ws.selection.remove(&id) {
-                                ws.selection.insert(id.clone());
-                            }
-                        } else if !ws.selection.contains(&id) {
-                            ws.selection = [id.clone()].into();
-                        }
-                        let origins =
-                            ws.selection.iter().filter_map(|s| ws.project.nodes.get(s).map(|n| (s.clone(), n.position))).collect();
-                        let key = ws.next_gesture();
-                        ws.drag = Drag::MoveNodes { start: ev.position, origins, key, moved: false };
-                        ws.request_render();
-                        cx.notify();
-                    }),
+                    cx.listener(move |ws, ev: &MouseDownEvent, window, cx| press_node(ws, &id, ev, window, cx)),
                 ),
         )
         .children(ports)
