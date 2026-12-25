@@ -229,7 +229,7 @@ async fn errors_say_what_is_valid() {
     let r = call(&h, "add_node", json!({"kind": "nope"})).await;
     assert!(is_err(&r) && text(&r).contains("valid kinds:"), "{}", text(&r));
     let r = call(&h, "set_keyframes", json!({"node": "b", "param": "radius", "keys": [{"frame": 1, "value": 3, "interp": "wobbly"}]})).await;
-    assert!(is_err(&r) && text(&r).contains("use hold, linear or bezier"), "{}", text(&r));
+    assert!(is_err(&r) && text(&r).contains("use hold, linear, bezier or spring"), "{}", text(&r));
     let r = call(&h, "render_frame", json!({"frame": 99})).await;
     assert!(is_err(&r) && text(&r).contains("outside the project (0..=9"), "{}", text(&r));
 }
