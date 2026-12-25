@@ -1,19 +1,82 @@
 //! Docked timeline (After Effects style): transport, a ruler with the
 //! playhead, one row per layer with a trimmable bar and its keyframes, and
-//! the selected layer expanded into one row per animated parameter.
+//! the selected layer expanded into one row per animated parameter. Keys can
+//! be selected, dragged in time, retimed or eased from a context menu; the
+//! Curves tab (curves.rs) edits values and bezier handles.
 
-use gpui::{AnyElement, Bounds, Context, MouseButton, MouseDownEvent, Pixels, canvas, div, point, prelude::*, px, relative, size};
-use kompy_core::{Node, TimeRange};
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
+use gpui::{
+    AnyElement, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Window, canvas, div, point, prelude::*, px, relative, size,
+};
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::tab::{Tab, TabBar};
+use kompy_core::anim::{EASE_IN, EASE_IN_OUT, EASE_OUT, default_ease};
+use kompy_core::{Command, Interp, Node, NodeId, TimeRange};
 
 use crate::actions::*;
 use crate::theme;
 use crate::workspace::{Drag, TrimEdge, Workspace};
 
-const LABEL_W: f32 = 200.0;
+pub const LABEL_W: f32 = 200.0;
 const ROW_H: f32 = 26.0;
+
+/// One keyframe, identified by where it is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyRef {
+    pub node: NodeId,
+    pub param: String,
+    pub frame: i64,
+}
+
+/// A keyframe gesture in progress (layer rows or the curve editor).
+#[derive(Clone, Debug)]
+pub enum KeyDrag {
+    /// Selected keys move in time; `applied` frames already committed.
+    Time { start_x: f32, track_w: f32, frames_per_track: f64, applied: i64, key: String, moved: bool },
+    /// Curve editor: selected keys of one param move in time, and the
+    /// dragged component's values shift by the vertical delta.
+    Curve(crate::curves::CurveDrag),
+    /// Curve editor: one bezier handle of the segment leaving `key`.
+    Handle(crate::curves::HandleDrag),
+    /// Curve editor: pan the visible time window.
+    Pan { start_x: f32, t0: f64, t1: f64 },
+}
+
+/// Timeline-local state; one field on the workspace.
+pub struct TimelineState {
+    /// 0 = Layers, 1 = Curves.
+    pub tab: usize,
+    pub selected: BTreeSet<KeyRef>,
+    pub drag: Option<KeyDrag>,
+    /// Focused when keys are clicked, so Delete removes keys (not nodes).
+    pub focus: FocusHandle,
+    /// Curve editor view: visible time window (None = whole duration) and
+    /// the canvas bounds from the last paint.
+    pub curve_window: Option<(f64, f64)>,
+    pub curve_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The curve the person last touched (param, component), drawn on top.
+    pub active_curve: Option<(String, usize)>,
+}
+
+impl TimelineState {
+    pub fn new(cx: &mut gpui::App) -> Self {
+        Self {
+            tab: 0,
+            selected: BTreeSet::new(),
+            drag: None,
+            focus: cx.focus_handle(),
+            curve_window: None,
+            curve_bounds: Rc::new(Cell::new(Bounds::default())),
+            active_curve: None,
+        }
+    }
+}
 
 pub fn frame_at(ws: &Workspace, x: Pixels) -> i64 {
     let b = ws.ruler_bounds.get();
@@ -42,28 +105,279 @@ fn node_keys(n: &Node) -> Vec<i64> {
     v
 }
 
-fn diamond(pos: f32, current: bool) -> impl IntoElement {
+/// All keys of `node` at `frame` (one per animated param).
+fn keys_at(n: &Node, frame: i64) -> Vec<KeyRef> {
+    n.params
+        .iter()
+        .filter(|(_, p)| p.keys().iter().any(|k| k.frame == frame))
+        .map(|(name, _)| KeyRef { node: n.id.clone(), param: name.clone(), frame })
+        .collect()
+}
+
+fn interp_of(n: &Node, param: &str, frame: i64) -> Interp {
+    n.params.get(param).and_then(|p| p.keys().iter().find(|k| k.frame == frame).map(|k| k.interp)).unwrap_or_default()
+}
+
+/// A keyframe marker: hold = square, linear = diamond, bezier = circle.
+pub fn key_shape(interp: Interp, selected: bool) -> AnyElement {
+    let color = if selected { theme::gray(12) } else { theme::gray(10) };
+    let base = div().flex_none().border_1().border_color(if selected { theme::gray(1) } else { theme::gray(2) }).bg(color);
+    match interp {
+        Interp::Hold => base.size(px(8.0)).into_any_element(),
+        Interp::Bezier => base.size(px(9.0)).rounded_full().into_any_element(),
+        Interp::Linear => div().text_size(px(11.0)).text_color(color).child("\u{25C6}").into_any_element(),
+    }
+}
+
+impl Workspace {
+    /// Selected keys, grouped by (node, param) with their current frames.
+    fn selected_groups(&self) -> Vec<((NodeId, String), Vec<i64>)> {
+        let mut groups: Vec<((NodeId, String), Vec<i64>)> = Vec::new();
+        for k in &self.tl.selected {
+            match groups.iter_mut().find(|(g, _)| g.0 == k.node && g.1 == k.param) {
+                Some((_, v)) => v.push(k.frame),
+                None => groups.push(((k.node.clone(), k.param.clone()), vec![k.frame])),
+            }
+        }
+        groups
+    }
+
+    /// Drops selected keys that no longer exist (after undo, agent edits).
+    fn prune_key_selection(&mut self) {
+        let project = self.project.clone();
+        self.tl.selected.retain(|k| {
+            project.nodes.get(&k.node).and_then(|n| n.params.get(&k.param)).is_some_and(|p| p.keys().iter().any(|x| x.frame == k.frame))
+        });
+    }
+
+    /// Moves every selected key by `delta` frames as one command. On success
+    /// the selection follows the keys.
+    pub fn move_selected_keys(&mut self, delta: i64, merge: Option<String>, cx: &mut Context<Self>) -> bool {
+        if delta == 0 || self.tl.selected.is_empty() {
+            return delta == 0;
+        }
+        let commands = self
+            .selected_groups()
+            .into_iter()
+            .map(|((node, param), frames)| Command::MoveKeyframes { node, param, frames, delta })
+            .collect();
+        let result = self.session.lock().apply_merging(Command::Batch { commands }, kompy_core::Actor::User, merge);
+        match result {
+            Ok(_) => {
+                self.tl.selected = std::mem::take(&mut self.tl.selected).into_iter().map(|mut k| {
+                    k.frame += delta;
+                    k
+                }).collect();
+                self.refresh(cx);
+                true
+            }
+            // A collision mid-drag just stops the keys there.
+            Err(_) => false,
+        }
+    }
+
+    /// Sets interpolation (and ease) on every selected key.
+    pub fn set_selected_interp(&mut self, interp: Interp, ease: Option<[f64; 4]>, cx: &mut Context<Self>) {
+        let mut commands = Vec::new();
+        for k in &self.tl.selected {
+            let Some(key) = self.project.nodes.get(&k.node).and_then(|n| n.params.get(&k.param)).and_then(|p| p.keys().iter().find(|x| x.frame == k.frame))
+            else {
+                continue;
+            };
+            commands.push(Command::SetKeyframe {
+                node: k.node.clone(),
+                param: k.param.clone(),
+                frame: k.frame,
+                value: key.value.clone(),
+                interp: Some(interp),
+                ease: Some(ease.unwrap_or(if interp == Interp::Bezier { key.ease } else { default_ease() })),
+            });
+        }
+        if !commands.is_empty() {
+            self.apply(Command::Batch { commands }, None, cx);
+        }
+    }
+
+    pub fn delete_selected_keys(&mut self, cx: &mut Context<Self>) {
+        let commands: Vec<_> = self
+            .tl
+            .selected
+            .iter()
+            .map(|k| Command::DeleteKeyframe { node: k.node.clone(), param: k.param.clone(), frame: k.frame })
+            .collect();
+        if !commands.is_empty() {
+            self.apply(Command::Batch { commands }, None, cx);
+        }
+        self.tl.selected.clear();
+    }
+
+    /// Mouse down on a key marker (layer rows): select, then start a drag.
+    fn press_keys(&mut self, keys: Vec<KeyRef>, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.tl.focus, cx);
+        if ev.click_count == 2 {
+            if let Some(k) = keys.first() {
+                self.set_frame(k.frame, cx);
+            }
+            return;
+        }
+        let all_selected = keys.iter().all(|k| self.tl.selected.contains(k));
+        if ev.modifiers.shift {
+            if all_selected {
+                for k in &keys {
+                    self.tl.selected.remove(k);
+                }
+            } else {
+                self.tl.selected.extend(keys);
+            }
+        } else if !all_selected {
+            self.tl.selected = keys.into_iter().collect();
+        }
+        let track = self.ruler_bounds.get();
+        let key = self.next_gesture();
+        self.tl.drag = Some(KeyDrag::Time {
+            start_x: f32::from(ev.position.x),
+            track_w: f32::from(track.size.width).max(1.0),
+            frames_per_track: self.project.settings.duration.max(1) as f64,
+            applied: 0,
+            key,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    fn on_timeline_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tl.focus.is_focused(window) {
+            return;
+        }
+        let m = &ev.keystroke.modifiers;
+        if m.platform || m.control || m.alt {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "backspace" | "delete" => {
+                if self.tl.selected.is_empty() {
+                    self.delete_selection(cx);
+                } else {
+                    self.delete_selected_keys(cx);
+                }
+            }
+            "space" => self.toggle_play(cx),
+            "left" => self.set_frame(self.frame - if m.shift { 10 } else { 1 }, cx),
+            "right" => self.set_frame(self.frame + if m.shift { 10 } else { 1 }, cx),
+            "escape" => {
+                self.tl.selected.clear();
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Workspace mouse-move hook. Returns true if a key gesture handled it.
+pub fn on_mouse_move(ws: &mut Workspace, ev: &MouseMoveEvent, cx: &mut Context<Workspace>) -> bool {
+    let Some(drag) = ws.tl.drag.clone() else { return false };
+    match drag {
+        KeyDrag::Time { start_x, track_w, frames_per_track, applied, key, moved } => {
+            let dx = f32::from(ev.position.x) - start_x;
+            if !moved && dx.abs() < 3.0 {
+                return true;
+            }
+            let target = (dx as f64 / track_w as f64 * frames_per_track).round() as i64;
+            let mut applied_now = applied;
+            if target != applied && ws.move_selected_keys(target - applied, Some(key.clone()), cx) {
+                applied_now = target;
+            }
+            ws.tl.drag = Some(KeyDrag::Time { start_x, track_w, frames_per_track, applied: applied_now, key, moved: true });
+        }
+        KeyDrag::Curve(d) => crate::curves::drag_keys(ws, d, ev, cx),
+        KeyDrag::Handle(d) => crate::curves::drag_handle(ws, d, ev, cx),
+        KeyDrag::Pan { start_x, t0, t1 } => {
+            let w = f32::from(ws.tl.curve_bounds.get().size.width).max(1.0) as f64;
+            let df = (f32::from(ev.position.x) - start_x) as f64 / w * (t1 - t0);
+            ws.tl.curve_window = Some((t0 - df, t1 - df));
+        }
+    }
+    cx.notify();
+    true
+}
+
+/// Workspace mouse-up hook. Returns true if a key gesture ended.
+pub fn on_mouse_up(ws: &mut Workspace, _ev: &MouseUpEvent, cx: &mut Context<Workspace>) -> bool {
+    if ws.tl.drag.take().is_none() {
+        return false;
+    }
+    cx.notify();
+    true
+}
+
+fn key_menu(ws: &Workspace, cx: &mut Context<Workspace>) -> impl Fn(gpui_component::menu::PopupMenu, &mut Window, &mut Context<gpui_component::menu::PopupMenu>) -> gpui_component::menu::PopupMenu + 'static {
+    let entity = cx.entity();
+    let _ = ws;
+    move |menu, window, _| {
+        let item = |label: &'static str, interp: Interp, ease: Option<[f64; 4]>| {
+            PopupMenuItem::new(label).on_click(window.listener_for(&entity, move |ws, _, _, cx| ws.set_selected_interp(interp, ease, cx)))
+        };
+        menu.item(item("Hold", Interp::Hold, None))
+            .item(item("Linear", Interp::Linear, None))
+            .item(item("Bezier", Interp::Bezier, None))
+            .separator()
+            .item(item("Ease in", Interp::Bezier, Some(EASE_IN)))
+            .item(item("Ease out", Interp::Bezier, Some(EASE_OUT)))
+            .item(item("Ease in-out", Interp::Bezier, Some(EASE_IN_OUT)))
+            .separator()
+            .item(PopupMenuItem::new("Delete").icon(theme::ricon("trash")).on_click(window.listener_for(&entity, |ws, _, _, cx| ws.delete_selected_keys(cx))))
+    }
+}
+
+/// A clickable key marker in a layer row.
+fn key_marker(ws: &Workspace, id: String, pos: f32, keys: Vec<KeyRef>, interp: Interp, cx: &mut Context<Workspace>) -> AnyElement {
+    let selected = !keys.is_empty() && keys.iter().all(|k| ws.tl.selected.contains(k));
+    let press = keys.clone();
+    let right = keys;
     div()
+        .id(gpui::SharedString::from(id))
         .absolute()
         .left(relative(pos))
-        .top(px(ROW_H / 2.0 - 5.0))
-        .ml(px(-5.0))
-        .size(px(10.0))
+        .top(px(ROW_H / 2.0 - 7.0))
+        .ml(px(-7.0))
+        .size(px(14.0))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(10.0))
-        .text_color(if current { theme::gray(12) } else { theme::gray(10) })
-        .child("\u{25C6}")
+        .cursor_pointer()
+        .child(key_shape(interp, selected))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                ws.press_keys(press.clone(), ev, window, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |ws, _, window, cx| {
+                window.focus(&ws.tl.focus, cx);
+                if !right.iter().all(|k| ws.tl.selected.contains(k)) {
+                    ws.tl.selected = right.iter().cloned().collect();
+                    cx.notify();
+                }
+            }),
+        )
+        .context_menu(key_menu(ws, cx))
+        .into_any_element()
 }
 
 pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
+    ws.prune_key_selection();
     let dur = ws.project.settings.duration.max(1) as i64;
     let fps = ws.project.settings.frame_rate.as_f64();
     let frame = ws.frame;
     let bounds_cell = ws.ruler_bounds.clone();
     let pos = move |f: i64| (f as f32 / dur as f32).clamp(0.0, 1.0);
     let playing = ws.playing.is_some();
+    let tab = ws.tl.tab;
+    let entity = cx.entity();
 
     let ruler = canvas(
         move |b, _, _| bounds_cell.set(b),
@@ -95,14 +409,108 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
         div().absolute().left(relative(pos(f))).top(px(2.0)).ml(px(3.0)).text_size(px(10.0)).text_color(theme::gray(9)).child(f.to_string())
     });
 
+    let body = if tab == 1 { crate::curves::render(ws, cx).into_any_element() } else { layer_rows(ws, dur, frame, cx).into_any_element() };
+
+    div()
+        .id("timeline")
+        .track_focus(&ws.tl.focus)
+        .on_key_down(cx.listener(Workspace::on_timeline_key))
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(theme::gray(2))
+        .border_t_1()
+        .border_color(theme::gray(4))
+        // Transport.
+        .child(
+            div()
+                .h(px(34.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .border_b_1()
+                .border_color(theme::gray(4))
+                .child(transport_button("rewind", "rewind", "First frame (Home)").on_click(|_, w, cx| w.dispatch_action(Box::new(FirstFrame), cx)))
+                .child(
+                    transport_button("play", if playing { "pause" } else { "play" }, "Play / pause (Space)")
+                        .on_click(|_, w, cx| w.dispatch_action(Box::new(TogglePlay), cx)),
+                )
+                .child(transport_button("end", "forward", "Last frame (End)").on_click(|_, w, cx| w.dispatch_action(Box::new(LastFrame), cx)))
+                .child(div().ml_2().font_weight(gpui::FontWeight::MEDIUM).child(timecode(frame, fps)))
+                .child(div().ml_2().text_color(theme::gray(10)).child(format!("{} / {}", frame, dur - 1)))
+                .child(div().flex_1())
+                .when(!ws.tl.selected.is_empty(), |d| {
+                    d.child(div().mr_2().text_size(px(11.0)).text_color(theme::gray(10)).child(format!("{} key(s) selected", ws.tl.selected.len())))
+                })
+                .child(
+                    TabBar::new("timeline-tabs")
+                        .segmented()
+                        .xsmall()
+                        .selected_index(tab)
+                        .child(Tab::new().label("Layers"))
+                        .child(Tab::new().label("Curves"))
+                        .on_click(move |ix: &usize, _, cx| {
+                            entity.update(cx, |ws, cx| {
+                                ws.tl.tab = *ix;
+                                cx.notify();
+                            })
+                        }),
+                )
+                .child(div().ml_2().text_color(theme::gray(9)).child(format!("{} fps", ws.project.settings.frame_rate))),
+        )
+        // Ruler.
+        .child(
+            div()
+                .h(px(24.0))
+                .flex_none()
+                .flex()
+                .border_b_1()
+                .border_color(theme::gray(4))
+                .child(div().w(px(LABEL_W)).flex_none().border_r_1().border_color(theme::gray(4)))
+                .child(
+                    div()
+                        .id("ruler")
+                        .flex_1()
+                        .mx_3()
+                        .relative()
+                        .cursor_pointer()
+                        .child(ruler)
+                        .children(labels)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|ws, ev: &MouseDownEvent, _, cx| {
+                                let f = frame_at(ws, ev.position.x);
+                                ws.drag = Drag::Playhead;
+                                ws.set_frame(f, cx);
+                            }),
+                        ),
+                ),
+        )
+        .child(body)
+}
+
+fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let pos = move |f: i64| (f as f32 / dur as f32).clamp(0.0, 1.0);
+    let key_pos = move |f: i64| pos(f) + 0.5 / dur as f32;
     // Layer rows, top of the graph first (like a layer stack).
-    let mut nodes: Vec<&Node> = ws.project.nodes.values().collect();
+    let project = ws.project.clone();
+    let mut nodes: Vec<&Node> = project.nodes.values().collect();
     nodes.sort_by(|a, b| a.position[1].total_cmp(&b.position[1]).then(a.position[0].total_cmp(&b.position[0])));
     let mut rows: Vec<AnyElement> = Vec::new();
     for n in nodes {
         let selected = ws.selection.contains(&n.id);
         let range = n.time.unwrap_or(TimeRange { start: 0, end: dur, offset: 0 });
         let (a, b) = (pos(range.start), pos(range.end));
+        let summary: Vec<AnyElement> = node_keys(n)
+            .into_iter()
+            .map(|k| {
+                let keys = keys_at(n, k);
+                let interp = keys.first().map(|r| interp_of(n, &r.param, k)).unwrap_or_default();
+                key_marker(ws, format!("nk-{}-{k}", n.id), key_pos(k), keys, interp, cx)
+            })
+            .collect();
         let id = n.id.clone();
         let bar_id = n.id.clone();
         let handle = |edge: TrimEdge, ident: String| {
@@ -156,40 +564,41 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         })),
                 )
                 .child(
-                    div().flex_1().h_full().relative().mx_3().child(
-                        div()
-                            .id(gpui::SharedString::from(format!("bar-{}", n.id)))
-                            .absolute()
-                            .top(px(4.0))
-                            .bottom(px(4.0))
-                            .left(relative(a))
-                            .w(relative((b - a).max(0.002)))
-                            .rounded_md()
-                            .bg(if selected { theme::gray(7) } else { theme::gray(5) })
-                            .border_1()
-                            .border_color(if selected { theme::gray(9) } else { theme::gray(6) })
-                            .cursor_grab()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    ws.selection = [bar_id.clone()].into();
-                                    let key = ws.next_gesture();
-                                    ws.drag = Drag::Trim {
-                                        node: bar_id.clone(),
-                                        edge: TrimEdge::Move,
-                                        start_x: f32::from(ev.position.x),
-                                        orig: range,
-                                        key,
-                                    };
-                                    ws.request_render();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(handle(TrimEdge::Start, format!("trim-s-{}", n.id)))
-                            .child(handle(TrimEdge::End, format!("trim-e-{}", n.id))),
-                    )
-                    .children(node_keys(n).into_iter().map(|k| diamond(pos(k) + 0.5 / dur as f32, k == frame))),
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .relative()
+                        .mx_3()
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("bar-{}", n.id)))
+                                .absolute()
+                                .top(px(4.0))
+                                .bottom(px(4.0))
+                                .left(relative(a))
+                                .w(relative((b - a).max(0.002)))
+                                .rounded_md()
+                                .bg(if selected { theme::gray(7) } else { theme::gray(5) })
+                                .border_1()
+                                .border_color(if selected { theme::gray(9) } else { theme::gray(6) })
+                                .cursor_grab()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        window.focus(&ws.focus, cx);
+                                        ws.tl.selected.clear();
+                                        ws.selection = [bar_id.clone()].into();
+                                        let key = ws.next_gesture();
+                                        ws.drag = Drag::Trim { node: bar_id.clone(), edge: TrimEdge::Move, start_x: f32::from(ev.position.x), orig: range, key };
+                                        ws.request_render();
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(handle(TrimEdge::Start, format!("trim-s-{}", n.id)))
+                                .child(handle(TrimEdge::End, format!("trim-e-{}", n.id))),
+                        )
+                        .children(summary),
                 )
                 .into_any_element(),
         );
@@ -199,9 +608,17 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                 if !p.is_animated() {
                     continue;
                 }
+                let markers: Vec<AnyElement> = p
+                    .keys()
+                    .iter()
+                    .map(|k| {
+                        let r = KeyRef { node: n.id.clone(), param: name.clone(), frame: k.frame };
+                        key_marker(ws, format!("pk-{}-{name}-{}", n.id, k.frame), key_pos(k.frame), vec![r], k.interp, cx)
+                    })
+                    .collect();
                 rows.push(
                     div()
-                        .h(px(ROW_H - 4.0))
+                        .h(px(ROW_H - 2.0))
                         .flex()
                         .items_center()
                         .border_b_1()
@@ -220,92 +637,29 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                                 .child(theme::icon("stopwatch", 12.0, theme::gray(10)))
                                 .child(div().text_color(theme::gray(10)).child(name.clone())),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .relative()
-                                .mx_3()
-                                .children(p.keys().iter().map(|k| diamond(pos(k.frame) + 0.5 / dur as f32, k.frame == frame))),
-                        )
+                        .child(div().flex_1().h_full().relative().mx_3().children(markers))
                         .into_any_element(),
                 );
             }
         }
     }
     let empty = rows.is_empty();
-
     div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .bg(theme::gray(2))
-        .border_t_1()
-        .border_color(theme::gray(4))
-        // Transport.
+        .flex_1()
+        .min_h_0()
+        .relative()
+        .child(div().id("tl-rows").size_full().overflow_y_scroll().children(rows).when(empty, |d| {
+            d.child(div().p_3().text_color(theme::gray(9)).child("Layers appear here as you add nodes"))
+        }))
         .child(
+            // Playhead line, aligned with the ruler's track.
             div()
-                .h(px(34.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .border_b_1()
-                .border_color(theme::gray(4))
-                .child(transport_button("rewind", "rewind", "First frame (Home)").on_click(|_, w, cx| w.dispatch_action(Box::new(FirstFrame), cx)))
-                .child(
-                    transport_button("play", if playing { "pause" } else { "play" }, "Play / pause (Space)")
-                        .on_click(|_, w, cx| w.dispatch_action(Box::new(TogglePlay), cx)),
-                )
-                .child(transport_button("end", "forward", "Last frame (End)").on_click(|_, w, cx| w.dispatch_action(Box::new(LastFrame), cx)))
-                .child(div().ml_2().font_weight(gpui::FontWeight::MEDIUM).child(timecode(frame, fps)))
-                .child(div().ml_2().text_color(theme::gray(10)).child(format!("{} / {}", frame, dur - 1)))
-                .child(div().flex_1())
-                .child(div().text_color(theme::gray(9)).child(format!("{} fps", ws.project.settings.frame_rate))),
-        )
-        // Ruler.
-        .child(
-            div()
-                .h(px(24.0))
-                .flex_none()
-                .flex()
-                .border_b_1()
-                .border_color(theme::gray(4))
-                .child(div().w(px(LABEL_W)).flex_none().border_r_1().border_color(theme::gray(4)))
-                .child(
-                    div()
-                        .id("ruler")
-                        .flex_1()
-                        .mx_3()
-                        .relative()
-                        .cursor_pointer()
-                        .child(ruler)
-                        .children(labels)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|ws, ev: &MouseDownEvent, _, cx| {
-                                let f = frame_at(ws, ev.position.x);
-                                ws.drag = Drag::Playhead;
-                                ws.set_frame(f, cx);
-                            }),
-                        ),
-                ),
-        )
-        // Rows with the playhead drawn over them.
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .relative()
-                .child(div().id("tl-rows").size_full().overflow_y_scroll().children(rows).when(empty, |d| {
-                    d.child(div().p_3().text_color(theme::gray(9)).child("Layers appear here as you add nodes"))
-                }))
-                .child(
-                    // Playhead line, aligned with the ruler's track.
-                    div().absolute().top_0().bottom_0().left(px(LABEL_W)).right_0().mx_3().child(
-                        div().absolute().top_0().bottom_0().left(relative(pos(frame) + 0.5 / dur as f32)).w(px(1.0)).bg(theme::gray(12)),
-                    ),
-                ),
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(LABEL_W))
+                .right_0()
+                .mx_3()
+                .child(div().absolute().top_0().bottom_0().left(relative(key_pos(frame))).w(px(1.0)).bg(theme::gray(12))),
         )
 }

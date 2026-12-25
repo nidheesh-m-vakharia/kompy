@@ -47,6 +47,8 @@ pub enum Command {
     },
     /// Removes the keyframe at `frame`. Removing the last one leaves its value static.
     DeleteKeyframe { node: String, param: String, frame: i64 },
+    /// Shifts the keyframes at `frames` by `delta` frames, all or none.
+    MoveKeyframes { node: String, param: String, frames: Vec<i64>, delta: i64 },
     MoveNode { node: String, position: [f32; 2] },
     RenameNode { node: String, name: String },
     SetTimeRange { node: String, time: Option<TimeRange> },
@@ -66,6 +68,10 @@ impl Command {
             Command::SetParam { param, .. } => format!("Set {param}"),
             Command::SetKeyframe { param, frame, .. } => format!("Keyframe {param} @{frame}"),
             Command::DeleteKeyframe { param, frame, .. } => format!("Delete key {param} @{frame}"),
+            Command::MoveKeyframes { param, frames, .. } => match frames.len() {
+                1 => format!("Move key {param}"),
+                n => format!("Move {n} keys {param}"),
+            },
             Command::MoveNode { .. } => "Move node".into(),
             Command::RenameNode { name, .. } => format!("Rename to {name}"),
             Command::SetTimeRange { .. } => "Set time range".into(),
@@ -201,6 +207,31 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             let removed = keys.remove(i);
             if keys.is_empty() {
                 n.params.insert(param.clone(), Param::Static(removed.value));
+            }
+        }
+        Command::MoveKeyframes { node, param, frames, delta } => {
+            let id = resolve(project, node)?;
+            let n = project.nodes.get_mut(&id).unwrap();
+            let Some(Param::Animated { keys }) = n.params.get_mut(param) else {
+                return err(format!("param {param:?} on {id} has no keyframes"));
+            };
+            let all: Vec<String> = keys.iter().map(|k| k.frame.to_string()).collect();
+            for f in frames {
+                if !keys.iter().any(|k| k.frame == *f) {
+                    return err(format!("no keyframe at frame {f} on {id}.{param}; keyframes are at {}", all.join(", ")));
+                }
+            }
+            for k in keys.iter_mut() {
+                if frames.contains(&k.frame) {
+                    k.frame += delta;
+                }
+            }
+            keys.sort_by_key(|k| k.frame);
+            if let Some(w) = keys.windows(2).find(|w| w[0].frame == w[1].frame) {
+                return err(format!(
+                    "moving keys by {delta} would put two keyframes on frame {} of {id}.{param}; move them past it or delete one",
+                    w[0].frame
+                ));
             }
         }
         Command::MoveNode { node, position } => {

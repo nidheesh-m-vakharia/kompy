@@ -111,6 +111,8 @@ pub struct Workspace {
     pub viewer_pan: Point<f32>,
     pub viewer_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub left_tab: usize,
+    /// Timeline keyframe selection, gestures and curve-editor view.
+    pub tl: crate::timeline::TimelineState,
     /// Export dialog state, the shared export manager (agents use it too),
     /// and (job, done, total) while an export runs.
     pub export_form: Option<crate::export_ui::ExportForm>,
@@ -184,6 +186,7 @@ impl Workspace {
             viewer_pan: point(0.0, 0.0),
             viewer_bounds: Rc::new(Cell::new(Bounds::default())),
             left_tab: 0,
+            tl: crate::timeline::TimelineState::new(cx),
             export_form: None,
             exports: Default::default(),
             export_progress: None,
@@ -910,6 +913,9 @@ impl Workspace {
     }
 
     pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if crate::timeline::on_mouse_move(self, ev, cx) {
+            return;
+        }
         match &mut self.drag {
             Drag::None => return,
             Drag::Pan { start, pan0 } => {
@@ -975,6 +981,9 @@ impl Workspace {
     }
 
     pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::timeline::on_mouse_up(self, ev, cx) {
+            return;
+        }
         let drag = std::mem::take(&mut self.drag);
         match drag {
             Drag::Marquee { start, now, additive } => crate::graph::finish_marquee(self, start, now, additive),
