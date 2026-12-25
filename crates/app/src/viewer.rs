@@ -47,6 +47,7 @@ fn zoom_at(ws: &mut Workspace, window: &Window, factor: f32, mouse: gpui::Point<
 }
 
 pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let viewed_name = ws.viewed_node().and_then(|id| ws.project.nodes.get(&id)).map(|n| n.name.clone());
     viewer_tools::apply_pending_focus(ws, window, cx);
     let bounds_cell = ws.viewer_bounds.clone();
     let map = view_map(ws, window);
@@ -95,6 +96,7 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
                 .border_color(theme::gray(4))
                 .child(theme::icon("viewer", 14.0, theme::gray(10)))
                 .child(div().text_color(theme::gray(11)).child("Viewer"))
+                .children(viewed_name.map(|name| div().text_color(theme::gray(9)).child(format!("showing {name}"))))
                 .child(div().flex_1())
                 .children(stats.map(|s| div().text_size(px(11.0)).text_color(theme::gray(9)).mr_2().child(s)))
                 .child(Button::new("vz-out").ghost().xsmall().icon(theme::ricon("arrows_contract")).tooltip("Fit (Cmd-0)").on_click(|_, w, cx| {

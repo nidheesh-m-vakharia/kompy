@@ -1,0 +1,22 @@
+{
+  "kind": "render3d",
+  "label": "Render 3D",
+  "category": "3D",
+  "doc": "Renders a 3D scene from a camera into an image (linear light, premultiplied; transparent where empty), optionally over a background. Physically based shading, 4x anti-aliasing.",
+  "source": "render3d",
+  "inputs": [
+    { "name": "scene", "label": "Scene", "type": "scene" },
+    { "name": "background", "label": "Background" }
+  ],
+  "params": [
+    { "name": "camera_x", "label": "Camera X", "type": "float", "default": 3 },
+    { "name": "camera_y", "label": "Camera Y", "type": "float", "default": 2.5 },
+    { "name": "camera_z", "label": "Camera Z", "type": "float", "default": 4.5 },
+    { "name": "target_x", "label": "Target X", "type": "float", "default": 0 },
+    { "name": "target_y", "label": "Target Y", "type": "float", "default": 0 },
+    { "name": "target_z", "label": "Target Z", "type": "float", "default": 0 },
+    { "name": "fov", "label": "Field of view", "type": "float", "min": 1, "max": 170, "default": 40 },
+    { "name": "ambient", "label": "Ambient", "type": "color", "default": [0.04, 0.04, 0.05, 1] }
+  ],
+  "passes": []
+}

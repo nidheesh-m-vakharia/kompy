@@ -1,0 +1,14 @@
+[package]
+name = "kompy-3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+anyhow.workspace = true
+glam = { version = "0.34", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+tobj = "4"
+gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }

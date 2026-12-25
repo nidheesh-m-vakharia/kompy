@@ -48,6 +48,9 @@ pub fn ricon(name: &str) -> gpui_component::Icon {
 pub fn kind_icon(kind: &str) -> &'static str {
     match kind {
         "image" => "image",
+        "mesh3d" => "box",
+        "light3d" => "light",
+        "render3d" => "camera",
         "image_sequence" => "film",
         "video" => "video",
         "svg" | "shape" | "gradient" => "swatch",

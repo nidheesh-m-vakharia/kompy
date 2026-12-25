@@ -89,6 +89,8 @@ pub struct Workspace {
     pub revision: u64,
     pub focus: FocusHandle,
     pub selection: BTreeSet<NodeId>,
+    /// The most recent single selection; the viewer keeps showing it.
+    pub last_selected: Option<NodeId>,
     pub frame: i64,
     pub playing: Option<(Instant, i64)>,
     pub mode: ViewMode,
@@ -172,6 +174,7 @@ impl Workspace {
             revision,
             focus,
             selection: BTreeSet::new(),
+            last_selected: None,
             frame: 0,
             playing: None,
             mode: ViewMode::Split,
@@ -335,19 +338,39 @@ impl Workspace {
             }
         };
         let mut inputs = std::collections::BTreeMap::new();
-        if let (Some(up), Some(port)) = (&upstream, spec.inputs.first()) {
-            inputs.insert(port.name.clone(), up.clone());
+        // Connect the selection into the first input that takes its type
+        // (an image into an image port, a 3D scene into a scene port).
+        let catalog = self.session.lock().catalog().clone();
+        if let Some(up) = &upstream {
+            let up_out = self.project.nodes.get(up).and_then(|n| catalog.get(&n.kind)).map(|s| s.output).unwrap_or_default();
+            if let Some(port) = spec.inputs.iter().find(|p| p.ty == up_out) {
+                inputs.insert(port.name.clone(), up.clone());
+            }
         }
-        let cmd = Command::AddNode {
+        let id = kompy_core::new_id("n");
+        let mut commands = vec![Command::AddNode {
             kind: kind.into(),
-            id: None,
+            id: Some(id.clone()),
             name: None,
             position: Some(position),
             params: Default::default(),
             inputs,
-        };
-        if let Some(created) = self.apply(cmd, None, cx) {
-            self.selection = created.into_iter().collect();
+        }];
+        // A 3D scene needs a Render 3D to be seen: add one if there is none.
+        let scene_out = spec.output == kompy_core::PortType::Scene;
+        if scene_out && !self.project.nodes.values().any(|n| n.kind == "render3d") {
+            commands.push(Command::AddNode {
+                kind: "render3d".into(),
+                id: None,
+                name: None,
+                position: Some([position[0], position[1] + 160.0]),
+                params: Default::default(),
+                inputs: [("scene".to_string(), id.clone())].into(),
+            });
+        }
+        let cmd = Command::Batch { commands };
+        if self.apply(cmd, None, cx).is_some() {
+            self.selection = [id].into();
         }
     }
 
@@ -379,8 +402,9 @@ impl Workspace {
         }
     }
 
-    /// The node the viewer shows: the first connected viewer node, else the
-    /// single selected node, else the most recently positioned node.
+    /// The node the viewer shows: a connected Viewer node; else the node
+    /// last selected on its own (kept after clicking away); else the graph's
+    /// final output (the image-output end node with the most upstream nodes).
     pub fn viewed_node(&self) -> Option<NodeId> {
         let viewer = self.project.nodes.values().find(|n| n.kind == "viewer" && !n.inputs.is_empty());
         if let Some(v) = viewer {
@@ -389,7 +413,38 @@ impl Workspace {
         if self.selection.len() == 1 {
             return self.selection.first().cloned();
         }
-        self.project.nodes.values().max_by(|a, b| a.position[1].total_cmp(&b.position[1])).map(|n| n.id.clone())
+        if let Some(id) = self.last_selected.as_ref().filter(|id| self.project.nodes.contains_key(*id)) {
+            return Some(id.clone());
+        }
+        self.final_output()
+    }
+
+    /// The end of the main branch: among nodes nothing reads from (and that
+    /// output images), the one with the most upstream nodes.
+    fn final_output(&self) -> Option<NodeId> {
+        let catalog = self.session.lock().catalog().clone();
+        let consumed: BTreeSet<&str> = self.project.nodes.values().flat_map(|n| n.inputs.values().map(|l| l.node.as_str())).collect();
+        let upstream_count = |id: &str| {
+            let mut seen = BTreeSet::new();
+            let mut stack = vec![id.to_string()];
+            while let Some(i) = stack.pop() {
+                if let Some(n) = self.project.nodes.get(&i) {
+                    for l in n.inputs.values() {
+                        if seen.insert(l.node.clone()) {
+                            stack.push(l.node.clone());
+                        }
+                    }
+                }
+            }
+            seen.len()
+        };
+        self.project
+            .nodes
+            .values()
+            .filter(|n| !consumed.contains(n.id.as_str()))
+            .filter(|n| catalog.get(&n.kind).is_none_or(|s| s.output == kompy_core::PortType::Image))
+            .max_by(|a, b| upstream_count(&a.id).cmp(&upstream_count(&b.id)).then(a.position[1].total_cmp(&b.position[1])))
+            .map(|n| n.id.clone())
     }
 
     pub fn ensure_worker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -437,6 +492,7 @@ impl Workspace {
     }
 
     fn on_render(&mut self, resp: Response, cx: &mut Context<Self>) {
+        log::debug!("render response (in flight was {})", self.viewer.in_flight);
         self.viewer.in_flight = false;
         match resp {
             Response::Frame(f) => {
@@ -470,6 +526,7 @@ impl Workspace {
             return;
         }
         self.viewer.in_flight = true;
+        log::debug!("render request {:?}", key);
         self.viewer.last_key = Some(key);
         worker.send(Request {
             project: self.project.clone(),
@@ -1041,6 +1098,10 @@ pub fn trim_num(x: f64) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let perf_start = self.perf.as_mut().map(|p| p.frame_start());
+        if self.selection.len() == 1 && self.last_selected.as_ref() != self.selection.first() {
+            self.last_selected = self.selection.first().cloned();
+            self.request_render();
+        }
         if perf_start.is_some() && self.playing.is_none() && std::env::var("KOMPY_PERF").as_deref() == Ok("play") {
             self.toggle_play(cx);
         }

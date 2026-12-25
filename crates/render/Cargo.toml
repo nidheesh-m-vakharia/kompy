@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 kompy-core.workspace = true
 kompy-media.workspace = true
+kompy-3d = { path = "../3d" }
 wgpu.workspace = true
 pollster.workspace = true
 anyhow.workspace = true

@@ -14,5 +14,5 @@ pub use anim::{Interp, Keyframe, Param};
 pub use command::{Command, CommandError};
 pub use model::{Link, Node, NodeId, Precision, Project, Settings, TimeRange, new_id};
 pub use session::{Actor, Event, EventKind, Session, SharedSession};
-pub use spec::{Catalog, NodeKindSpec, ParamSpec, ParamType, PortSpec};
+pub use spec::{Catalog, NodeKindSpec, ParamSpec, ParamType, PortSpec, PortType};
 pub use value::{BezierPath, PathPoint, Rational, Value};

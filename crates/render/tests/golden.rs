@@ -172,11 +172,13 @@ fn every_kind_renders_with_defaults() {
         .catalog()
         .kinds()
         .filter(|k| !needs_file(k))
+        // Scene kinds output 3D scenes, not images (scene3d_tests covers them).
+        .filter(|k| k.output == kompy_core::PortType::Image)
         .map(|k| (k.kind.clone(), k.inputs.iter().map(|p| p.name.clone()).collect::<Vec<_>>()))
         .collect();
     for (kind, ports) in kinds {
         let id = format!("default_{kind}");
-        let inputs: Vec<(&str, &str)> = ports.iter().filter(|p| *p != "mask").map(|p| (p.as_str(), "base")).collect();
+        let inputs: Vec<(&str, &str)> = ports.iter().filter(|p| *p != "mask" && *p != "scene").map(|p| (p.as_str(), "base")).collect();
         c.add(&id, &kind, &[], &inputs);
         let px = c.pixels(&id, 0, Encoding::LinearPremultiplied);
         assert!(px.data.iter().all(|v| v.is_finite()), "{kind} produced non-finite pixels");

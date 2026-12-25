@@ -126,6 +126,28 @@ pub struct PortSpec {
     pub label: String,
     #[serde(default)]
     pub doc: String,
+    /// What the port carries; most ports take images.
+    #[serde(default, rename = "type")]
+    pub ty: PortType,
+}
+
+/// What flows along a connection: a 2D image (the default), or a 3D scene
+/// (meshes and lights, chained until a Render 3D node turns it into an image).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PortType {
+    #[default]
+    Image,
+    Scene,
+}
+
+impl PortType {
+    pub fn describe(self) -> &'static str {
+        match self {
+            PortType::Image => "an image",
+            PortType::Scene => "a 3D scene (from Mesh 3D or Light 3D nodes)",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,6 +161,9 @@ pub struct NodeKindSpec {
     pub inputs: Vec<PortSpec>,
     #[serde(default)]
     pub params: Vec<ParamSpec>,
+    /// What this kind outputs.
+    #[serde(default)]
+    pub output: PortType,
 }
 
 impl NodeKindSpec {

@@ -1,0 +1,18 @@
+{
+  "kind": "light3d",
+  "label": "Light 3D",
+  "category": "3D",
+  "doc": "A light added to a 3D scene. Directional light arrives from Position toward the origin; point light shines from Position and falls off with distance. A scene with no lights gets a key light above the camera.",
+  "source": "light3d",
+  "output": "scene",
+  "inputs": [{ "name": "scene", "label": "Scene", "type": "scene" }],
+  "params": [
+    { "name": "light", "label": "Type", "type": "enum", "options": ["directional", "point"], "default": "directional" },
+    { "name": "color", "label": "Color", "type": "color", "default": [1, 1, 1, 1] },
+    { "name": "intensity", "label": "Intensity", "type": "float", "min": 0, "default": 3 },
+    { "name": "position_x", "label": "Position X", "type": "float", "default": 3 },
+    { "name": "position_y", "label": "Position Y", "type": "float", "default": 4 },
+    { "name": "position_z", "label": "Position Z", "type": "float", "default": 3 }
+  ],
+  "passes": []
+}

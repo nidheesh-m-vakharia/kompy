@@ -83,6 +83,9 @@ impl Renderer {
     ) -> Result<Host> {
         let what = || format!("{} node {} ({})", node.kind, node.id, node.name);
         match source {
+            Source::Mesh3d | Source::Light3d | Source::Render3d => {
+                anyhow::bail!("{}: 3D kinds are evaluated as scenes, not image sources", what())
+            }
             Source::Image => {
                 let (path, tex, linear) = self.load_image_tex(dir, node, values)?;
                 let modified = self.media[&path].modified;

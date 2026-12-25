@@ -1,0 +1,33 @@
+{
+  "kind": "mesh3d",
+  "label": "Mesh 3D",
+  "category": "3D",
+  "doc": "A 3D object: a primitive or an OBJ/glTF file, with a transform and a metal/roughness material. Chain Mesh 3D and Light 3D nodes through their scene input, then view the chain with Render 3D. Units are arbitrary (primitives fit in a 2-unit cube); Y is up.",
+  "source": "mesh3d",
+  "output": "scene",
+  "inputs": [
+    { "name": "scene", "label": "Scene", "type": "scene", "doc": "Objects and lights to add this mesh to." },
+    { "name": "texture", "label": "Texture", "doc": "Base color texture (any 2D node), multiplied with Color." }
+  ],
+  "params": [
+    { "name": "shape", "label": "Shape", "type": "enum", "options": ["cube", "sphere", "plane", "cylinder", "cone", "torus", "file"], "default": "cube" },
+    { "name": "file", "label": "File", "type": "file", "default": "", "doc": "OBJ, glTF or GLB, used when Shape is file." },
+    { "name": "segments", "label": "Segments", "type": "int", "min": 3, "max": 256, "default": 48 },
+    { "name": "position_x", "label": "Position X", "type": "float", "default": 0 },
+    { "name": "position_y", "label": "Position Y", "type": "float", "default": 0 },
+    { "name": "position_z", "label": "Position Z", "type": "float", "default": 0 },
+    { "name": "rotation_x", "label": "Rotation X", "type": "float", "default": 0, "doc": "Degrees; applied X, then Y, then Z." },
+    { "name": "rotation_y", "label": "Rotation Y", "type": "float", "default": 0 },
+    { "name": "rotation_z", "label": "Rotation Z", "type": "float", "default": 0 },
+    { "name": "uniform_scale", "label": "Scale", "type": "float", "min": 0, "default": 1 },
+    { "name": "scale_x", "label": "Scale X", "type": "float", "default": 1 },
+    { "name": "scale_y", "label": "Scale Y", "type": "float", "default": 1 },
+    { "name": "scale_z", "label": "Scale Z", "type": "float", "default": 1 },
+    { "name": "color", "label": "Color", "type": "color", "default": [0.8, 0.8, 0.8, 1] },
+    { "name": "metallic", "label": "Metallic", "type": "float", "min": 0, "max": 1, "default": 0 },
+    { "name": "roughness", "label": "Roughness", "type": "float", "min": 0, "max": 1, "default": 0.5 },
+    { "name": "emissive", "label": "Emissive", "type": "color", "default": [0, 0, 0, 1] },
+    { "name": "emissive_intensity", "label": "Emissive intensity", "type": "float", "min": 0, "default": 1 }
+  ],
+  "passes": []
+}

@@ -79,6 +79,9 @@ pub struct Renderer {
     cache: HashMap<u64, CacheEntry>,
     cache_budget: u64,
     pool: Vec<Tex>,
+    /// 3D: the rasterizer (created on first use) and uploaded meshes.
+    raster3d: Option<kompy_3d::Raster3d>,
+    meshes: HashMap<scene3d::MeshKey, Arc<kompy_3d::GpuMesh>>,
     media: HashMap<PathBuf, MediaEntry>,
     host: host::HostCaches,
     /// Frame rate of the project being rendered (for video time mapping).
@@ -91,6 +94,8 @@ pub struct Renderer {
 
 #[path = "host.rs"]
 mod host;
+#[path = "scene3d.rs"]
+mod scene3d;
 
 impl Renderer {
     pub fn new(gpu: Gpu) -> Result<Self> {
@@ -117,6 +122,8 @@ impl Renderer {
             cache: HashMap::new(),
             cache_budget: 1 << 30,
             pool: Vec::new(),
+            raster3d: None,
+            meshes: HashMap::new(),
             media: HashMap::new(),
             host: Default::default(),
             project_fps: 30.0,
@@ -180,6 +187,17 @@ impl Renderer {
         let precision = req.project.settings.precision;
 
         let kind = self.kinds.get(&node.kind).ok_or_else(|| anyhow!("unknown node kind {:?}", node.kind))?;
+        if kind.source == Some(crate::kinds::Source::Render3d) {
+            let node = node.clone();
+            return self.eval_render3d(req, &node, encoder, visiting);
+        }
+        if kind.spec.output == kompy_core::PortType::Scene {
+            bail!(
+                "{} ({}) outputs a 3D scene, not an image; connect it to a Render 3D node's scene input and view that",
+                node.id,
+                node.kind
+            );
+        }
         if node.bypass || !node.visible_at(req.frame) {
             // A bypassed node, or an effect outside its time range, passes
             // its first input through (merge: the background). A source
@@ -406,6 +424,21 @@ impl Renderer {
         Ok(Rendered { tex, signature })
     }
 
+    fn cache_lookup(&mut self, signature: u64) -> Option<Rendered> {
+        let e = self.cache.get_mut(&signature)?;
+        self.clock += 1;
+        e.last_used = self.clock;
+        Some(Rendered { tex: e.tex.clone(), signature })
+    }
+
+    fn cache_insert(&mut self, signature: u64, tex: Tex) -> Rendered {
+        let tex = Arc::new(tex);
+        self.clock += 1;
+        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: self.clock });
+        self.evict(Some(signature));
+        Rendered { tex, signature }
+    }
+
     fn take_texture(&mut self, w: u32, h: u32, precision: Precision) -> Tex {
         let format = working_format(precision);
         if let Some(i) = self.pool.iter().position(|t| t.width == w && t.height == h && t.texture.format() == format) {
@@ -422,6 +455,7 @@ impl Renderer {
             format,
             wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
         ));

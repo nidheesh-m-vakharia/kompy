@@ -11,13 +11,14 @@ fn catalog() -> Arc<Catalog> {
         default: Value::Number(d),
         doc: String::new(),
     };
-    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new() };
+    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new(), ty: Default::default() };
     Arc::new(Catalog::new([
         NodeKindSpec {
             kind: "solid".into(),
             label: "Solid".into(),
             category: "Input".into(),
             doc: String::new(),
+            output: Default::default(),
             inputs: vec![],
             params: vec![ParamSpec {
                 name: "color".into(),
@@ -32,6 +33,7 @@ fn catalog() -> Arc<Catalog> {
             label: "Blur".into(),
             category: "Filter".into(),
             doc: String::new(),
+            output: Default::default(),
             inputs: vec![port("source")],
             params: vec![float("radius", 5.0, 500.0)],
         },

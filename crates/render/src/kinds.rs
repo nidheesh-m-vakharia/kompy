@@ -42,6 +42,12 @@ pub enum Source {
     Video,
     /// Numbered still images (shot.%04d.png, shot.####.exr).
     Sequence,
+    /// 3D: a mesh added to a scene (outputs a scene, not an image).
+    Mesh3d,
+    /// 3D: a light added to a scene.
+    Light3d,
+    /// 3D: renders a scene into an image.
+    Render3d,
 }
 
 impl Source {
@@ -82,6 +88,7 @@ fn source_fields(source: Option<Source>) -> &'static [(&'static str, FieldTy)] {
         Some(Source::BezierMask) => &[("seg_count", FieldTy::I32), ("chain", FieldTy::I32)],
         // 0 = sRGB, 1 = BT.709, 2 = linear (resolved from the colorspace param).
         Some(Source::Video) => &[("media_transfer", FieldTy::I32)],
+        Some(Source::Mesh3d | Source::Light3d | Source::Render3d) => &[],
         None => &[],
     }
 }
@@ -153,6 +160,7 @@ impl Kind {
                 name: MASK_PORT.into(),
                 label: "Mask".into(),
                 doc: "Limits the effect to where this input's alpha is opaque.".into(),
+                ty: Default::default(),
             });
             m.spec.params.push(ParamSpec {
                 name: MIX_PARAM.into(),

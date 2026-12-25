@@ -312,8 +312,21 @@ fn connect(project: &mut Project, catalog: &Catalog, from: &str, to: &str, port:
     let to_id = resolve(project, to)?;
     let to_node = &project.nodes[&to_id];
     let spec = catalog.get(&to_node.kind).expect("node kinds are validated on add");
-    if spec.input(port).is_none() {
+    let Some(port_spec) = spec.input(port) else {
         return err(format!("unknown input {port:?}; {} has inputs: {}", to_node.kind, spec.input_names()));
+    };
+    let from_node = &project.nodes[&from_id];
+    let from_out = catalog.get(&from_node.kind).map(|s| s.output).unwrap_or_default();
+    if from_out != port_spec.ty {
+        return err(format!(
+            "input {port:?} on {} ({}) takes {}, but {} ({}) outputs {}",
+            to_id,
+            to_node.kind,
+            port_spec.ty.describe(),
+            from_id,
+            from_node.kind,
+            from_out.describe()
+        ));
     }
     if project.is_upstream(&to_id, &from_id) {
         return err(format!("connecting {from_id} into {to_id}.{port} would create a cycle"));

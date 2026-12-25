@@ -278,6 +278,7 @@ fn node_view(
     let kind_label = spec.map(|s| s.label.clone()).unwrap_or_else(|| n.kind.clone());
     let id = n.id.clone();
     let show_text = z > 0.35;
+    let scene_out = spec.is_some_and(|s| s.output == kompy_core::PortType::Scene);
 
     // Zoomed out: one card per node (no ports, labels or shadow) keeps a
     // 500-node overview cheap to lay out and paint.
@@ -318,7 +319,9 @@ fn node_view(
                     .child(
                         div()
                             .size(px(12.0 * z))
-                            .rounded_full()
+                            // Scene ports are square, image ports round.
+                            .when(port.ty == kompy_core::PortType::Scene, |d| d.rounded(px(2.0 * z)))
+                            .when(port.ty == kompy_core::PortType::Image, |d| d.rounded_full())
                             .border(px(1.5 * z))
                             .border_color(if connected.is_some() { theme::gray(11) } else { theme::gray(8) })
                             .bg(if connected.is_some() { theme::gray(11) } else { theme::gray(2) }),
@@ -409,7 +412,8 @@ fn node_view(
                 .right(px(-6.0 * z))
                 .top(px((HEADER_H / 2.0 - 6.0) * z))
                 .size(px(12.0 * z))
-                .rounded_full()
+                .when(scene_out, |d| d.rounded(px(2.0 * z)))
+                .when(!scene_out, |d| d.rounded_full())
                 .bg(theme::gray(12))
                 .border(px(2.0 * z))
                 .border_color(theme::gray(3))
