@@ -10,6 +10,7 @@ kompy-core.workspace = true
 kompy-media.workspace = true
 kompy-3d = { path = "../3d" }
 wgpu.workspace = true
+naga.workspace = true
 pollster.workspace = true
 anyhow.workspace = true
 log.workspace = true

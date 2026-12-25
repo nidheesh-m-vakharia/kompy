@@ -93,9 +93,16 @@ pub struct Renderer {
     /// Fraction of a frame added to animated params (motion blur samples).
     time_offset: f64,
     accum_pipelines: HashMap<Precision, wgpu::ComputePipeline>,
+    /// Script-driven effects: shared GPU objects, pipelines by source hash
+    /// (or the compile error), and the registry generation loaded.
+    fx_shared: Option<fxpass::FxShared>,
+    fx_pipelines: HashMap<(u64, Precision), fxpass::FxPipeline>,
+    fx_generation: u64,
     pub stats: RenderStats,
 }
 
+#[path = "fxpass.rs"]
+mod fxpass;
 #[path = "host.rs"]
 mod host;
 #[path = "motion.rs"]
@@ -137,6 +144,9 @@ impl Renderer {
             clock: 0,
             time_offset: 0.0,
             accum_pipelines: HashMap::new(),
+            fx_shared: None,
+            fx_pipelines: HashMap::new(),
+            fx_generation: crate::fx::registry().generation(),
             stats: RenderStats::default(),
         })
     }
@@ -165,6 +175,7 @@ impl Renderer {
 
     /// Renders a node at a frame and submits the GPU work.
     pub fn render(&mut self, req: &RenderRequest) -> Result<Rendered> {
+        self.sync_effects();
         // An active layout renders at its size with its overrides applied.
         if let Some(layout) = req.project.active() {
             let resolved = req.project.for_layout(Some(layout)).map_err(|e| anyhow!(e))?;
@@ -199,7 +210,15 @@ impl Renderer {
         let (w, h) = Self::output_size(req.project, req.scale);
         let precision = req.project.settings.precision;
 
-        let kind = self.kinds.get(&node.kind).ok_or_else(|| anyhow!("unknown node kind {:?}", node.kind))?;
+        let kind = self.kinds.get(&node.kind).ok_or_else(|| match node.kind.strip_prefix("fx.") {
+            Some(stem) => anyhow!(
+                "{} ({}) uses the effect {:?}, which is no longer available; restore effects/{stem}.glsl or pick another effect",
+                node.id,
+                node.name,
+                node.kind
+            ),
+            None => anyhow!("unknown node kind {:?}", node.kind),
+        })?;
         if kind.source == Some(crate::kinds::Source::Render3d) {
             let node = node.clone();
             return self.eval_render3d(req, &node, encoder, visiting);
@@ -279,12 +298,42 @@ impl Renderer {
         if let Some(h) = &host {
             h.sig.hash(&mut hasher);
         }
+        if let Some(e) = &self.kinds[&node.kind].fx {
+            // The effect's source, and its clock (iTime runs from the node's start).
+            e.hash.hash(&mut hasher);
+            node.time.map(|t| (t.start, t.end)).hash(&mut hasher);
+        }
         let signature = hasher.finish();
 
         if let Some(e) = self.cache.get_mut(&signature) {
             e.last_used = { self.clock += 1; self.clock };
             self.stats.cache_hits += 1;
             return Ok(Rendered { tex: e.tex.clone(), signature });
+        }
+
+        // Script-driven effect: one fullscreen fragment pass.
+        if let Some(e) = self.kinds[&node.kind].fx.clone() {
+            let kind = &self.kinds[&node.kind];
+            let maskable = kind.maskable;
+            let main_input = kind.main_input().map(String::from);
+            let mut result = self.render_fx(encoder, &e, node, &inputs, &values, frame, (w, h), req.scale, precision, req.project.settings.duration)?;
+            if maskable {
+                let amount = values.get(crate::kinds::MIX_PARAM).and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let mask = node.inputs.contains_key(crate::kinds::MASK_PORT).then(|| inputs[crate::kinds::MASK_PORT].tex.clone());
+                if amount < 1.0 || mask.is_some() {
+                    let original = match &main_input {
+                        Some(port) => inputs[port].tex.clone(),
+                        None => self.transparent(w, h, precision, encoder)?.tex,
+                    };
+                    let mixed = self.apply_mix(encoder, &original, &result, mask.as_deref(), amount, precision)?;
+                    self.pool.push(std::mem::replace(&mut result, mixed));
+                }
+            }
+            let tex = Arc::new(result);
+            self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: { self.clock += 1; self.clock } });
+            self.evict(Some(signature));
+            self.stats.nodes_rendered += 1;
+            return Ok(Rendered { tex, signature });
         }
 
         // Render the passes.

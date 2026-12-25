@@ -19,7 +19,10 @@ gpui_wgpu = { package = "gpui_ce_wgpu", version = "=0.3.0", features = ["custom-
 gpui-component = { package = "gpui_ce_components", version = "=0.3.0" }
 gpui-component-assets = { package = "gpui_ce_components_assets", version = "=0.3.0" }
 # Must match the wgpu that gpui_ce_wgpu links so the device can be shared.
-wgpu = "29.0.4"
+wgpu = { version = "29.0.4", features = ["naga-ir"] }
+# Shader frontends for user effects (GLSL ShaderToy-style and WGSL); the same
+# naga wgpu 29 uses, so modules pass straight to ShaderSource::Naga.
+naga = { version = "29.0.4", features = ["glsl-in", "wgsl-in"] }
 pollster = "0.4"
 anyhow = "1"
 log = "0.4"
