@@ -345,7 +345,7 @@ some players; WebP is lossless only; GIF alpha is 1-bit. In a debug build a
 H.265 took 9.4 s; release-build export speed is not yet measured.
 
 **M8, performance pass: done; all targets met.** Release build, Apple M4 Pro
-(14-core CPU, 20-core GPU class), 24 GB, macOS 26.6. Reproduce with
+(12-core CPU: 8 performance + 4 efficiency; 16-core GPU), 24 GB, macOS 26.6. Reproduce with
 `kompy bench` and `KOMPY_PERF=1 kompy-app <project>` (or `KOMPY_PERF=play`).
 
 | Target | Measured |
