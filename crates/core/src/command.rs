@@ -63,6 +63,8 @@ pub enum Command {
     },
     DeleteMarker { name: String },
     RenameMarker { name: String, to: String },
+    /// Replaces the project's style-lock rules (checked by `check`).
+    SetStyle { style: crate::model::StyleRules },
     /// Applies every command or none, as one undo step.
     Batch { commands: Vec<Command> },
 }
@@ -89,6 +91,7 @@ impl Command {
             Command::SetMarker { name, frame, .. } => format!("Marker {name} @{frame}"),
             Command::DeleteMarker { name } => format!("Delete marker {name}"),
             Command::RenameMarker { name, to } => format!("Rename marker {name} to {to}"),
+            Command::SetStyle { .. } => "Style rules".into(),
             Command::Batch { commands } => match commands.as_slice() {
                 [one] => one.label(),
                 _ => format!("{} edits", commands.len()),
@@ -300,6 +303,12 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             if let Some(n) = note {
                 m.note = n.clone();
             }
+        }
+        Command::SetStyle { style } => {
+            if !(0.0..=2.0).contains(&style.palette_tolerance) {
+                return err(format!("palette_tolerance {} is invalid; use a distance in [0, 2]", style.palette_tolerance));
+            }
+            project.style = style.clone();
         }
         Command::DeleteMarker { name } => {
             if project.markers.remove(name).is_none() {

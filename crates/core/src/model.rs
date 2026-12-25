@@ -162,11 +162,51 @@ pub struct Project {
     /// Named times (e.g. `doc_lands`), by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<String, Marker>,
+    /// Style-lock rules the check report enforces.
+    #[serde(default, skip_serializing_if = "StyleRules::is_empty")]
+    pub style: StyleRules,
+}
+
+/// Saved style rules ("one font, this palette, no drop shadows"); `check`
+/// warns when a shot breaks them. Empty fields mean "no rule".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StyleRules {
+    /// Font families text nodes may use ("" is the system sans).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<String>,
+    /// Most distinct font families in the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fonts: Option<u32>,
+    /// Allowed colors (linear RGBA); color params must be within
+    /// `palette_tolerance` (Euclidean distance in linear RGB) of one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<[f64; 4]>,
+    #[serde(default = "default_tolerance")]
+    pub palette_tolerance: f64,
+    /// Node kinds that must not appear (e.g. "drop_shadow").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbidden_kinds: Vec<String>,
+}
+
+fn default_tolerance() -> f64 {
+    0.05
+}
+
+impl StyleRules {
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty() && self.max_fonts.is_none() && self.palette.is_empty() && self.forbidden_kinds.is_empty()
+    }
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { schema: SCHEMA_VERSION, settings: Settings::default(), nodes: BTreeMap::new(), markers: BTreeMap::new() }
+        Self {
+            schema: SCHEMA_VERSION,
+            settings: Settings::default(),
+            nodes: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            style: StyleRules::default(),
+        }
     }
 }
 

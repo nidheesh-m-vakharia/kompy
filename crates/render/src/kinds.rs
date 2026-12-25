@@ -227,6 +227,12 @@ impl Kind {
         self.spec.inputs.iter().map(|p| p.name.as_str()).find(|n| *n != MASK_PORT)
     }
 
+    /// Whether the shader reads the frame time (so results differ per frame
+    /// even when no param changes, e.g. animated noise).
+    pub fn uses_frame(&self) -> bool {
+        self.shader.contains("P.frame")
+    }
+
     pub fn uniform_size(&self) -> usize {
         self.uniform_size
     }
