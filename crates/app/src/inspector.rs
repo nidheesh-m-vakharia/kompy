@@ -147,7 +147,12 @@ fn color_picker(ws: &mut Workspace, n: &Node, spec: &ParamSpec, c: [f64; 4], win
 fn param_row(ws: &mut Workspace, n: &Node, spec: &ParamSpec, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     let label = if spec.label.is_empty() { spec.name.clone() } else { spec.label.clone() };
     let field = |comp: usize, min: Option<f64>, max: Option<f64>, int: bool| Field { node: Some(n.id.clone()), param: spec.name.clone(), comp, min, max, int };
-    let value = n.param_at(&spec.name, ws.frame as f64).unwrap_or(spec.default.clone());
+    // What the param is right now (an expression's output, if it has one).
+    let value = ws
+        .resolved_value(&n.id, &spec.name, ws.frame as f64)
+        .ok()
+        .or_else(|| n.param_at(&spec.name, ws.frame as f64))
+        .unwrap_or(spec.default.clone());
     let entity = cx.entity();
     let r = row(label);
     let keyable = spec.ty.animatable() && !matches!(spec.ty, ParamType::Path);
@@ -161,7 +166,12 @@ fn param_row(ws: &mut Workspace, n: &Node, spec: &ParamSpec, window: &mut Window
             return div()
                 .flex()
                 .flex_col()
-                .child(override_badge(ws, n, spec, r.child(picker).child(div().flex_1()), window, cx).child(key_button(ws, n, spec, window, cx)))
+                .child(
+                    override_badge(ws, n, spec, r.child(picker).child(div().flex_1()), window, cx)
+                        .child(key_button(ws, n, spec, window, cx))
+                        .child(expr_button(n, spec, window, cx)),
+                )
+                .children(expr_editor(ws, n, spec, window, cx))
                 .child(
                     div()
                         .flex()
@@ -259,7 +269,65 @@ fn param_row(ws: &mut Workspace, n: &Node, spec: &ParamSpec, window: &mut Window
         ParamType::Path => r.child(div().text_color(theme::gray(10)).child(format!("{} points", value.as_path().map_or(0, |p| p.points.len())))),
     };
     let r = override_badge(ws, n, spec, r, window, cx);
-    if keyable { r.child(key_button(ws, n, spec, window, cx)).into_any_element() } else { r.into_any_element() }
+    if !keyable {
+        return r.into_any_element();
+    }
+    let r = r.child(key_button(ws, n, spec, window, cx)).child(expr_button(n, spec, window, cx));
+    match expr_editor(ws, n, spec, window, cx) {
+        Some(editor) => div().flex().flex_col().child(r).child(editor).into_any_element(),
+        None => r.into_any_element(),
+    }
+}
+
+/// "=" toggles an expression on the param: on starts with `value` (the
+/// param as it is), off keeps the current static or keyframed value.
+fn expr_button(n: &Node, spec: &ParamSpec, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
+    let has = n.params.get(&spec.name).and_then(Param::expression).is_some();
+    let (node, name) = (n.id.clone(), spec.name.clone());
+    let entity = cx.entity();
+    Button::new(gpui::SharedString::from(format!("expr-{}-{}", n.id, spec.name)))
+        .ghost()
+        .xsmall()
+        .label("=")
+        .toggled(has)
+        .tooltip(if has { "Remove the expression (keeps the value)" } else { "Drive with an expression (JavaScript)" })
+        .on_click(window.listener_for(&entity, move |ws, _, _, cx| {
+            let cmd = if has {
+                Command::ClearExpression { node: node.clone(), param: name.clone() }
+            } else {
+                Command::SetExpression { node: node.clone(), param: name.clone(), expr: "value".into() }
+            };
+            ws.apply(cmd, None, cx);
+        }))
+        .into_any_element()
+}
+
+/// The expression field under a param row, with the script's error (if
+/// any) at the current frame.
+fn expr_editor(ws: &mut Workspace, n: &Node, spec: &ParamSpec, window: &mut Window, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    n.params.get(&spec.name)?.expression()?;
+    let input = ws.expr_input(&n.id, &spec.name, window, cx);
+    let error = ws.resolved_value(&n.id, &spec.name, ws.frame as f64).err();
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pl(px(108.0))
+            .pr_3()
+            .pb_1()
+            .child(div().flex().items_center().gap_1().child(div().text_color(theme::gray(9)).child("=")).child(div().flex_1().child(Input::new(&input).small())))
+            .children(error.map(|e| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .text_size(px(11.0))
+                    .text_color(theme::gray(11))
+                    .child(theme::icon("warning", 12.0, theme::gray(11)))
+                    .child(div().flex_1().child(e))
+            }))
+            .into_any_element(),
+    )
 }
 
 /// In a layout, an overridden param shows a dot and a reset button.

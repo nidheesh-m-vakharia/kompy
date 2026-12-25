@@ -36,10 +36,9 @@ fn rgb(values: &BTreeMap<String, Value>, name: &str) -> Vec3 {
 }
 
 impl Renderer {
-    fn resolved(&self, node: &Node, frame: i64) -> Result<BTreeMap<String, Value>> {
+    fn resolved(&self, project: &kompy_core::Project, node: &Node, frame: i64) -> Result<BTreeMap<String, Value>> {
         let kind = self.kinds.get(&node.kind).ok_or_else(|| anyhow!("unknown node kind {:?}", node.kind))?;
-        let t = frame as f64 + self.time_offset;
-        Ok(kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, t).unwrap_or(p.default.clone()))).collect())
+        self.param_values(project, node, kind, frame as f64 + self.time_offset)
     }
 
     /// The scene produced by a Mesh 3D / Light 3D chain ending at `id`, and
@@ -76,7 +75,7 @@ impl Renderer {
             visiting.pop();
             return Ok((scene, up_sig));
         }
-        let values = self.resolved(node, req.frame)?;
+        let values = self.resolved(req.project, node, req.frame)?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (up_sig, &node.kind).hash(&mut h);
         for (k, v) in &values {
@@ -180,7 +179,7 @@ impl Renderer {
                 Some(link) => self.eval_scene(req, &link.node.clone(), encoder, visiting)?,
                 None => (Scene::default(), 0),
             };
-            let values = self.resolved(node, req.frame)?;
+            let values = self.resolved(req.project, node, req.frame)?;
             let mut hs = std::collections::hash_map::DefaultHasher::new();
             ("render3d", scene_sig, background.as_ref().map(|b| b.signature), w, h, precision as u8).hash(&mut hs);
             for (k, v) in &values {

@@ -9,6 +9,7 @@ repository.workspace = true
 kompy-core.workspace = true
 kompy-media.workspace = true
 kompy-render.workspace = true
+kompy-script = { path = "../script" }
 rmcp = { version = "3.17", features = ["server", "macros", "transport-io", "schemars"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "macros", "fs", "time"] }
 serde.workspace = true

@@ -415,3 +415,35 @@ async fn set_keyframes_accepts_spring_easing() {
     let r = call(&h, "set_keyframes", json!({"node": "t", "param": "rotate", "keys": [{"frame": 0, "value": 0, "interp": "wobble"}]})).await;
     assert!(is_err(&r) && text(&r).contains("spring"), "{}", text(&r));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expressions_are_checked_applied_reported_and_cleared() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "s"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "transform", "id": "t", "name": "Spinner", "inputs": {"source": "s"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+
+    let r = call(&h, "set_expression", json!({"node": "Spinner", "param": "rotate", "expr": "time * 90"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "get_node", json!({"node": "t"})).await;
+    let t = text(&r);
+    assert!(t.contains("\"expr\": \"time * 90\"") && t.contains("\"resolved\""), "{t}");
+
+    // A syntax error says where and shows valid examples; nothing changes.
+    let r = call(&h, "set_expression", json!({"node": "t", "param": "rotate", "expr": "value +* 2"})).await;
+    assert!(is_err(&r) && text(&r).contains("does not parse at line 1") && text(&r).contains("examples:"), "{}", text(&r));
+    // A wrong result type is caught before anything is applied.
+    let r = call(&h, "set_expression", json!({"node": "t", "param": "rotate", "expr": "[1, 2]"})).await;
+    assert!(is_err(&r) && text(&r).contains("must return a number") && text(&r).contains("nothing was changed"), "{}", text(&r));
+    assert_eq!(h.session.lock().project().nodes["t"].params["rotate"].expression(), Some("time * 90"));
+
+    let r = call(&h, "get_timeline", json!({})).await;
+    assert!(text(&r).contains("\"rotate\": \"time * 90\""), "{}", text(&r));
+    let r = call(&h, "clear_expression", json!({"node": "t", "param": "rotate"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert!(h.session.lock().project().nodes["t"].params["rotate"].expression().is_none());
+    // Undo brings it back (it is an ordinary edit).
+    h.session.lock().undo(kompy_core::Actor::User);
+    assert_eq!(h.session.lock().project().nodes["t"].params["rotate"].expression(), Some("time * 90"));
+}

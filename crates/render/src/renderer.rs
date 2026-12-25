@@ -71,6 +71,9 @@ struct MediaEntry {
 
 pub struct Renderer {
     gpu: Gpu,
+    /// Runs param expressions (JavaScript); `None` if QuickJS failed to start,
+    /// in which case expression params report that error when rendered.
+    script: Option<kompy_script::ScriptEngine>,
     kinds: BTreeMap<String, Kind>,
     catalog: Arc<Catalog>,
     pipelines: HashMap<(String, Precision), (wgpu::BindGroupLayout, Vec<wgpu::ComputePipeline>)>,
@@ -130,6 +133,7 @@ impl Renderer {
             pool: Vec::new(),
             raster3d: None,
             meshes: HashMap::new(),
+            script: kompy_script::ScriptEngine::new().map_err(|e| log::warn!("expressions unavailable: {e}")).ok(),
             media: HashMap::new(),
             host: Default::default(),
             project_fps: 30.0,
@@ -243,8 +247,7 @@ impl Renderer {
         // Sub-frame time for motion blur; 0 for plain renders.
         let frame = req.frame as f64 + self.time_offset;
         let uses_frame = kind.uses_frame();
-        let mut values: BTreeMap<String, Value> =
-            kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, frame).unwrap_or(p.default.clone()))).collect();
+        let mut values = self.param_values(req.project, node, kind, frame)?;
         // `follow` ("character:point") pins the translate to a character's
         // contact point at this frame (translate is then an offset from it).
         if let Some(target) = values.get("follow").and_then(Value::as_str).filter(|f| !f.is_empty()).map(String::from) {
@@ -451,6 +454,29 @@ impl Renderer {
         let tex = Arc::new(self.new_texture(w, h, precision));
         self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: { self.clock += 1; self.clock } });
         Ok(Rendered { tex, signature })
+    }
+
+    /// A node's params at `frame` (fractional for motion blur), with any
+    /// expressions run. Everything that renders reads params through here,
+    /// so cache signatures are built from resolved values.
+    pub(crate) fn param_values(&self, project: &Project, node: &kompy_core::Node, kind: &Kind, frame: f64) -> Result<BTreeMap<String, Value>> {
+        kind.spec
+            .params
+            .iter()
+            .map(|p| {
+                let v = match node.params.get(&p.name) {
+                    Some(param) if param.expression().is_some() => {
+                        let engine = self.script.as_ref().ok_or_else(|| {
+                            anyhow!("{}.{} has an expression, but the script engine failed to start", node.name, p.name)
+                        })?;
+                        engine.resolve(project, &node.id, &p.name, frame).map_err(|e| anyhow!("{e}"))?
+                    }
+                    Some(param) => param.value_at(frame),
+                    None => p.default.clone(),
+                };
+                Ok((p.name.clone(), v))
+            })
+            .collect()
     }
 
     fn cache_lookup(&mut self, signature: u64) -> Option<Rendered> {

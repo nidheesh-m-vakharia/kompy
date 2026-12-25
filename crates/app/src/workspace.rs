@@ -114,6 +114,9 @@ pub struct Workspace {
     pub viewer_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub left_tab: usize,
     pub left_scroll: gpui::ScrollHandle,
+    /// Runs param expressions for the inspector and curve editor (the
+    /// renderer has its own engine on the render thread).
+    pub script: Option<kompy_script::ScriptEngine>,
     /// Timeline keyframe selection, gestures and curve-editor view.
     pub tl: crate::timeline::TimelineState,
     /// Audio playback, recording and lane state.
@@ -196,6 +199,7 @@ impl Workspace {
             viewer_bounds: Rc::new(Cell::new(Bounds::default())),
             left_tab: 0,
             left_scroll: gpui::ScrollHandle::new(),
+            script: kompy_script::ScriptEngine::new().map_err(|e| log::warn!("expressions unavailable in the editor: {e}")).ok(),
             tl: crate::timeline::TimelineState::new(cx),
             audio: Default::default(),
             tools: Default::default(),
@@ -708,8 +712,10 @@ impl Workspace {
         match &f.node {
             None => setting_value(&self.project, &f.param),
             Some(id) => {
-                let Some(n) = self.project.nodes.get(id) else { return 0.0 };
-                match n.param_at(&f.param, self.frame as f64) {
+                if !self.project.nodes.contains_key(id) {
+                    return 0.0;
+                }
+                match self.resolved_value(id, &f.param, self.frame as f64).ok() {
                     Some(Value::Number(x)) => x,
                     Some(Value::Vec2(v)) => v[f.comp.min(1)],
                     Some(Value::Vec4(v)) => v[f.comp.min(3)],
@@ -717,6 +723,74 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// The input for a param's expression. Edits apply on Enter or when the
+    /// field loses focus (not per keystroke: half-typed code does not parse);
+    /// an empty field removes the expression.
+    pub fn expr_input(&mut self, node: &str, param: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let key = (node.to_string(), format!("expr:{param}"));
+        let current = self
+            .project
+            .nodes
+            .get(node)
+            .and_then(|n| n.params.get(param))
+            .and_then(|p| p.expression())
+            .unwrap_or("")
+            .to_string();
+        if let Some(input) = self.inputs.get(&key).cloned() {
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && input.read(cx).value().as_ref() != current {
+                input.update(cx, |i, cx| i.set_value(current, window, cx));
+            }
+            return input;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current).placeholder("value + Math.sin(time * 2) * 20"));
+        let (n, p) = (node.to_string(), param.to_string());
+        cx.subscribe_in(&input, window, move |ws, input, ev: &InputEvent, window, cx| {
+            if !matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let text = input.read(cx).value().trim().to_string();
+            let existing = ws.project.nodes.get(&n).and_then(|x| x.params.get(&p)).and_then(|x| x.expression()).map(String::from);
+            if existing.as_deref() == Some(text.as_str()) {
+                return;
+            }
+            let cmd = if text.is_empty() {
+                if existing.is_none() {
+                    return;
+                }
+                Command::ClearExpression { node: n.clone(), param: p.clone() }
+            } else {
+                Command::SetExpression { node: n.clone(), param: p.clone(), expr: text }
+            };
+            ws.apply(cmd, None, cx);
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                window.focus(&ws.focus, cx);
+            }
+        })
+        .detach();
+        self.inputs.insert(key, input.clone());
+        input
+    }
+
+    /// A param's value at `frame` with its expression run (if it has one).
+    /// Errors describe the script problem (node, param, line, message).
+    pub fn resolved_value(&self, node: &str, param: &str, frame: f64) -> Result<Value, String> {
+        let p = self.project.nodes.get(node).and_then(|n| n.params.get(param)).ok_or_else(|| format!("no param {param} on {node}"))?;
+        if p.expression().is_none() {
+            return Ok(p.value_at(frame));
+        }
+        let engine = self.script.as_ref().ok_or("the expression engine failed to start")?;
+        engine.resolve(&self.project, node, param, frame).map_err(|e| e.to_string())
+    }
+
+    /// Like `resolved_value`, falling back to the base value on errors
+    /// (for drawing curves).
+    pub fn sample_value(&self, node: &str, param: &str, frame: f64) -> Option<Value> {
+        self.resolved_value(node, param, frame)
+            .ok()
+            .or_else(|| self.project.nodes.get(node).and_then(|n| n.param_at(param, frame)))
     }
 
     /// Sets one field. Animated params get a keyframe at the current frame

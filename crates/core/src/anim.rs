@@ -46,26 +46,72 @@ fn is_default_ease(e: &[f64; 4]) -> bool {
 #[serde(untagged)]
 pub enum Param {
     Animated { keys: Vec<Keyframe> },
+    /// A script (JavaScript, like After Effects expressions) that computes
+    /// the value each frame. `base` is the static or keyframed value the
+    /// expression reads as `value`. Evaluated by the `kompy-script` crate;
+    /// core only stores it. In project.json: {"expr": "...", "base": ...}.
+    Expression { expr: String, base: Box<Param> },
     Static(Value),
 }
 
 impl Param {
+    /// Whether the base value has keyframes (an expression over keyframes
+    /// counts; its keys are edited as usual).
     pub fn is_animated(&self) -> bool {
-        matches!(self, Param::Animated { .. })
+        matches!(self.base(), Param::Animated { .. })
     }
 
-    /// The value at a (possibly fractional) frame.
-    pub fn value_at(&self, frame: f64) -> Value {
+    /// The expression text, when this param is script-driven.
+    pub fn expression(&self) -> Option<&str> {
         match self {
+            Param::Expression { expr, .. } => Some(expr),
+            _ => None,
+        }
+    }
+
+    /// Whether the value can change over time (keyframes or an expression).
+    pub fn varies(&self) -> bool {
+        self.expression().is_some() || self.is_animated()
+    }
+
+    /// The static or keyframed value under an expression (itself otherwise).
+    pub fn base(&self) -> &Param {
+        match self {
+            Param::Expression { base, .. } => base.base(),
+            p => p,
+        }
+    }
+
+    pub fn base_mut(&mut self) -> &mut Param {
+        match self {
+            Param::Expression { base, .. } => base.base_mut(),
+            p => p,
+        }
+    }
+
+    /// This param with `base` as its new base, keeping any expression.
+    pub fn with_base(&self, base: Param) -> Param {
+        match self {
+            Param::Expression { expr, .. } => Param::Expression { expr: expr.clone(), base: Box::new(base) },
+            _ => base,
+        }
+    }
+
+    /// The base value at a (possibly fractional) frame. Expressions are not
+    /// run here (core has no script engine): the renderer and other
+    /// consumers resolve them through `kompy-script`.
+    pub fn value_at(&self, frame: f64) -> Value {
+        match self.base() {
             Param::Static(v) => v.clone(),
             Param::Animated { keys } => sample(keys, frame),
+            Param::Expression { .. } => unreachable!("base() never returns an expression"),
         }
     }
 
     pub fn keys(&self) -> &[Keyframe] {
-        match self {
+        match self.base() {
             Param::Animated { keys } => keys,
-            Param::Static(_) => &[],
+            _ => &[],
         }
     }
 }

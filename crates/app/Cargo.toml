@@ -24,6 +24,7 @@ kompy-core.workspace = true
 kompy-render.workspace = true
 kompy-media.workspace = true
 kompy-agent = { path = "../agent" }
+kompy-script = { path = "../script" }
 gpui-component.workspace = true
 cpal = "0.18"
 gpui-component-assets.workspace = true

@@ -270,6 +270,36 @@ Shift-Cmd-Z, Delete, Cmd-D duplicate.
 The canvas draws nodes as plain GPUI quads/text; the edges are one path per
 edge; offscreen nodes are culled so 500 nodes stay cheap.
 
+## 10b. Expressions (script-driven motion)
+
+Any number, point or color param can carry a JavaScript expression, like an
+After Effects expression: `Param::Expression { expr, base }` in core, stored
+in project.json as `{"expr": "...", "base": ...}`. Core only stores and
+validates it; the `kompy-script` crate runs it. The renderer, the inspector,
+the curve editor and the agent tools all resolve params through it, so cache
+signatures are built from resolved values and re-render exactly when an
+expression's output changes. Globals and helpers are listed in
+docs/expressions.md.
+
+**Engine: QuickJS through `rquickjs` (MIT).** Chosen over Boa (pure Rust):
+
+- **Speed:** expressions run per param per frame (and per motion-blur
+  sample), so per-call overhead matters. QuickJS compiles each expression
+  once to bytecode and calls it cheaply. Boa's interpreter is slower and much
+  heavier to compile.
+- **Determinism:** `Math.random` and `Date` are replaced with functions that
+  explain the alternative. `noise`, `random` and `wiggle` are pure functions
+  of their inputs (integer hashing), so a frame renders the same everywhere.
+- **Safety:** QuickJS's interrupt handler enforces a per-evaluation time
+  budget, and the runtime has memory and stack limits.
+- **Build:** a small vendored C library (the `cc` crate builds it), with no
+  system dependency.
+
+Context (`time`, `value`, `self`, `markers`) is passed to each compiled
+expression as arguments rather than set as globals. That makes `param()`
+re-entrant: one expression can read another layer's expression mid-run, and a
+resolution stack reports cycles.
+
 ## 11. Risks
 
 1. **GPUI fork churn.** gpui-ce is pinned exactly. If it stalls, the viewer

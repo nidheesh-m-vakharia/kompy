@@ -24,6 +24,8 @@ use crate::{RenderFn, RenderJob};
 mod layout_tools;
 #[path = "collab.rs"]
 mod collab;
+#[path = "expressions.rs"]
+mod expressions;
 
 pub(crate) type ToolResult = Result<CallToolResult, ErrorData>;
 
@@ -388,7 +390,7 @@ impl KompyServer {
 
     /// Shares an export manager (e.g. with the app's own export UI).
     pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() }
+        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() }
     }
 
     pub(crate) fn session(&self) -> &SharedSession {
@@ -507,7 +509,9 @@ impl KompyServer {
             return fail(format!("no node with id or name {:?}; nodes: {}", a.node, names.join(", ")));
         };
         let spec = s.catalog().get(&n.kind).map(kind_schema);
-        ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id)}))
+        // Expression params with their value at frame 0 (or the error).
+        let expressions = expressions::describe_expressions(p, n, 0.0);
+        ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id), "expressions": expressions}))
     }
 
     #[tool(description = "Read the timeline: frame rate, duration, each node's time range (layer timing) and keyframes per animated param.")]
@@ -524,7 +528,8 @@ impl KompyServer {
                     .filter(|(_, v)| v.is_animated())
                     .map(|(k, v)| (k, v.keys().iter().map(|k| json!({"frame": k.frame, "value": k.value, "interp": k.interp})).collect()))
                     .collect();
-                json!({"id": n.id, "name": n.name, "kind": n.kind, "time": n.time, "bypass": n.bypass, "keyframes": keys})
+                let exprs: BTreeMap<&String, &str> = n.params.iter().filter_map(|(k, v)| v.expression().map(|e| (k, e))).collect();
+                json!({"id": n.id, "name": n.name, "kind": n.kind, "time": n.time, "bypass": n.bypass, "keyframes": keys, "expressions": exprs})
             })
             .collect();
         ok_json(json!({

@@ -68,10 +68,12 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
         for n in &catalog_kinds {
             let Some(spec) = catalog.as_ref().and_then(|c| c.get(&n.kind).cloned()) else { continue };
             for ps in spec.params.iter().filter(|p| matches!(p.ty, ParamType::Color)) {
-                let values: Vec<(i64, Value)> = match n.params.get(&ps.name) {
+                // The authored (base) colors; an expression's output is not
+                // sampled here.
+                let values: Vec<(i64, Value)> = match n.params.get(&ps.name).map(Param::base) {
                     Some(Param::Static(v)) => vec![(ctx.start, v.clone())],
                     Some(Param::Animated { keys }) => keys.iter().map(|k| (k.frame, k.value.clone())).collect(),
-                    None => vec![(ctx.start, ps.default.clone())],
+                    _ => vec![(ctx.start, ps.default.clone())],
                 };
                 for (frame, v) in values {
                     let Some(c) = v.as_vec4() else { continue };

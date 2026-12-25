@@ -436,7 +436,7 @@ impl Project {
         let mut moved = 0;
         for node in self.nodes.values_mut() {
             for (pname, p) in node.params.iter_mut() {
-                let Param::Animated { keys } = p else { continue };
+                let Param::Animated { keys } = p.base_mut() else { continue };
                 let mut changed = false;
                 for k in keys.iter_mut() {
                     if k.marker.as_deref() == Some(name) && k.frame != new_frame {

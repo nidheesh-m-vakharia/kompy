@@ -408,3 +408,40 @@ fn audio_clips_follow_markers_and_undo() {
     while s.undo(Actor::User).is_some() {}
     assert!(s.project().audio.is_empty());
 }
+
+#[test]
+fn expressions_survive_key_edits_round_trip_and_undo() {
+    let mut s = Session::new(catalog());
+    add(&mut s, "blur", "b");
+    s.apply(Command::SetExpression { node: "b".into(), param: "radius".into(), expr: "value * 2".into() }, Actor::User).unwrap();
+    // Keyframing under an expression keeps the expression; keys are its base.
+    let key = |frame, v: f64| Command::SetKeyframe { node: "b".into(), param: "radius".into(), frame, value: Value::Number(v), interp: None, ease: None };
+    s.apply(key(0, 1.0), Actor::User).unwrap();
+    s.apply(key(10, 3.0), Actor::User).unwrap();
+    let p = &s.project().nodes["b"].params["radius"];
+    assert_eq!(p.expression(), Some("value * 2"));
+    assert_eq!(p.keys().len(), 2);
+    assert_eq!(p.value_at(5.0), Value::Number(2.0), "value_at is the base (expressions run in kompy-script)");
+    s.apply(Command::DeleteKeyframe { node: "b".into(), param: "radius".into(), frame: 0 }, Actor::User).unwrap();
+    s.apply(Command::DeleteKeyframe { node: "b".into(), param: "radius".into(), frame: 10 }, Actor::User).unwrap();
+    let p = &s.project().nodes["b"].params["radius"];
+    assert_eq!(p.expression(), Some("value * 2"), "removing the last key keeps the expression");
+    assert_eq!(p.base(), &Param::Static(Value::Number(3.0)));
+
+    // project.json keeps it readable and round-trips it.
+    let json = file::to_json(s.project());
+    assert!(json.contains("\"expr\": \"value * 2\""), "{json}");
+    assert_eq!(&file::from_json(&json, std::path::Path::new("p")).unwrap(), s.project());
+
+    s.apply(Command::ClearExpression { node: "b".into(), param: "radius".into() }, Actor::User).unwrap();
+    assert_eq!(s.project().nodes["b"].params["radius"], Param::Static(Value::Number(3.0)));
+    s.undo(Actor::User);
+    assert_eq!(s.project().nodes["b"].params["radius"].expression(), Some("value * 2"));
+
+    // Only animatable params take expressions; empty ones are refused.
+    add(&mut s, "solid", "c");
+    let e = s.apply(Command::SetExpression { node: "b".into(), param: "radius".into(), expr: "  ".into() }, Actor::User).unwrap_err();
+    assert!(e.0.contains("empty"), "{e}");
+    let e = s.apply(Command::ClearExpression { node: "c".into(), param: "color".into() }, Actor::User).unwrap_err();
+    assert!(e.0.contains("has no expression"), "{e}");
+}

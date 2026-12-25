@@ -34,6 +34,11 @@ pub enum Command {
     Disconnect { node: String, port: String },
     /// Replaces a parameter: a static value, or `{"keys": [...]}`.
     SetParam { node: String, param: String, value: Param },
+    /// Drives a param with a script (JavaScript): `expr` runs every frame
+    /// and reads the current static or keyframed value as `value`.
+    SetExpression { node: String, param: String, expr: String },
+    /// Removes a param's expression, keeping its static or keyframed value.
+    ClearExpression { node: String, param: String },
     /// Adds or replaces the keyframe at `frame`. A static param becomes animated.
     SetKeyframe {
         node: String,
@@ -138,6 +143,8 @@ impl Command {
             Command::Connect { port, .. } => format!("Connect {port}"),
             Command::Disconnect { port, .. } => format!("Disconnect {port}"),
             Command::SetParam { param, .. } => format!("Set {param}"),
+            Command::SetExpression { param, .. } => format!("Expression on {param}"),
+            Command::ClearExpression { param, .. } => format!("Clear expression on {param}"),
             Command::SetKeyframe { param, frame, .. } => format!("Keyframe {param} @{frame}"),
             Command::DeleteKeyframe { param, frame, .. } => format!("Delete key {param} @{frame}"),
             Command::MoveKeyframes { param, frames, .. } => match frames.len() {
@@ -254,18 +261,45 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
         Command::SetParam { node, param, value } => {
             let id = resolve(project, node)?;
             let mut value = value.clone();
-            if let Param::Animated { keys } = &mut value {
+            if let Param::Animated { keys } = value.base_mut() {
                 prepare_keys(keys);
             }
             check_param(catalog, &project.nodes[&id], param, &value)?;
             let layout = project.active().map(String::from);
             project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, value);
         }
+        Command::SetExpression { node, param, expr } => {
+            let id = resolve(project, node)?;
+            let layout = project.active().map(String::from);
+            let n = &project.nodes[&id];
+            let Some(existing) = n.effective(layout.as_deref(), param) else {
+                let spec = catalog.get(&n.kind).expect("node kinds are validated on add");
+                return err(format!("unknown param {param:?} on {id} ({}); valid params: {}", n.kind, spec.param_names()));
+            };
+            let p = Param::Expression { expr: expr.clone(), base: Box::new(existing.base().clone()) };
+            check_param(catalog, n, param, &p)?;
+            project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, p);
+        }
+        Command::ClearExpression { node, param } => {
+            let id = resolve(project, node)?;
+            let layout = project.active().map(String::from);
+            let n = &project.nodes[&id];
+            let Some(existing) = n.effective(layout.as_deref(), param) else {
+                let spec = catalog.get(&n.kind).expect("node kinds are validated on add");
+                return err(format!("unknown param {param:?} on {id} ({}); valid params: {}", n.kind, spec.param_names()));
+            };
+            if existing.expression().is_none() {
+                return err(format!("param {param:?} on {id} has no expression"));
+            }
+            let base = existing.base().clone();
+            project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, base);
+        }
         Command::SetKeyframe { node, param, frame, value, interp, ease } => {
             let id = resolve(project, node)?;
             let layout = project.active().map(String::from);
             let n = &project.nodes[&id];
-            let mut keys = match n.effective(layout.as_deref(), param) {
+            let existing = n.effective(layout.as_deref(), param).cloned();
+            let mut keys = match existing.as_ref().map(Param::base) {
                 Some(Param::Animated { keys }) => keys.clone(),
                 _ => Vec::new(),
             };
@@ -289,7 +323,11 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 }),
             }
             keys.sort_by_key(|k| k.frame);
-            let p = Param::Animated { keys };
+            // Keeps an expression over the keys, if there is one.
+            let p = match &existing {
+                Some(e) => e.with_base(Param::Animated { keys }),
+                None => Param::Animated { keys },
+            };
             check_param(catalog, n, param, &p)?;
             project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, p);
         }
@@ -297,7 +335,10 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             let id = resolve(project, node)?;
             let layout = project.active().map(String::from);
             let n = project.nodes.get_mut(&id).unwrap();
-            let Some(Param::Animated { keys }) = n.effective_mut(layout.as_deref(), param) else {
+            let Some(p) = n.effective_mut(layout.as_deref(), param) else {
+                return err(format!("param {param:?} on {id} has no keyframes"));
+            };
+            let Param::Animated { keys } = p.base_mut() else {
                 return err(format!("param {param:?} on {id} has no keyframes"));
             };
             let Some(i) = keys.iter().position(|k| k.frame == *frame) else {
@@ -306,14 +347,16 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             };
             let removed = keys.remove(i);
             if keys.is_empty() {
-                n.set_effective(layout.as_deref(), param, Param::Static(removed.value));
+                // The last key's value stays, as a static base (an
+                // expression over it is kept).
+                *p.base_mut() = Param::Static(removed.value);
             }
         }
         Command::MoveKeyframes { node, param, frames, delta } => {
             let id = resolve(project, node)?;
             let layout = project.active().map(String::from);
             let n = project.nodes.get_mut(&id).unwrap();
-            let Some(Param::Animated { keys }) = n.effective_mut(layout.as_deref(), param) else {
+            let Some(Param::Animated { keys }) = n.effective_mut(layout.as_deref(), param).map(Param::base_mut) else {
                 return err(format!("param {param:?} on {id} has no keyframes"));
             };
             let all: Vec<String> = keys.iter().map(|k| k.frame.to_string()).collect();
@@ -442,7 +485,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 None => None,
             };
             let n = project.nodes.get_mut(&id).unwrap();
-            let Some(Param::Animated { keys }) = n.params.get_mut(param) else {
+            let Some(Param::Animated { keys }) = n.params.get_mut(param).map(Param::base_mut) else {
                 return err(format!("param {param:?} on {id} has no keyframes"));
             };
             let Some(k) = keys.iter_mut().find(|k| k.frame == *frame) else {
@@ -565,7 +608,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 return err(format!("no layout named {layout:?}; layouts: {}", project.layout_names()));
             }
             let mut value = value.clone();
-            if let Param::Animated { keys } = &mut value {
+            if let Param::Animated { keys } = value.base_mut() {
                 prepare_keys(keys);
             }
             check_param(catalog, &project.nodes[&id], param, &value)?;
@@ -641,7 +684,7 @@ fn yes() -> bool {
 fn for_each_key(project: &mut Project, mut f: impl FnMut(&mut Keyframe)) {
     for n in project.nodes.values_mut() {
         for p in n.params.values_mut() {
-            if let Param::Animated { keys } = p {
+            if let Param::Animated { keys } = p.base_mut() {
                 keys.iter_mut().for_each(&mut f);
             }
         }
@@ -743,6 +786,23 @@ fn check_param(catalog: &Catalog, node: &Node, name: &str, value: &Param) -> Res
     };
     let where_ = format!("param {name:?} on {} ({})", node.id, node.kind);
     match value {
+        Param::Expression { expr, base } => {
+            if !ps.ty.animatable() || matches!(ps.ty, ParamType::Path) {
+                return err(format!("{where_} cannot have an expression; only number, color and point params can"));
+            }
+            if expr.trim().is_empty() {
+                return err(format!(
+                    "{where_}: the expression is empty; clear it instead, or write one such as `value + Math.sin(time * 2) * 20`"
+                ));
+            }
+            if expr.len() > 16_000 {
+                return err(format!("{where_}: the expression is {} characters; the limit is 16000", expr.len()));
+            }
+            if base.expression().is_some() {
+                return err(format!("{where_}: an expression's base cannot itself be an expression"));
+            }
+            check_param(catalog, node, name, base)
+        }
         Param::Static(v) => ps.ty.check(v).map_err(|e| CommandError(format!("{where_} {e}"))),
         Param::Animated { keys } => {
             if !ps.ty.animatable() {

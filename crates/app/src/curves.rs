@@ -113,9 +113,14 @@ fn with_component(v: &Value, comp: usize, x: f64) -> Value {
 fn curves_of(n: &Node) -> Vec<Curve> {
     let mut out = Vec::new();
     for (name, p) in &n.params {
-        let Param::Animated { keys } = p else { continue };
-        let Some(first) = keys.first() else { continue };
-        let comps: &[&str] = match first.value {
+        // Keyframed params, and expression-driven ones (plotted from the
+        // expression's output; their keys, if any, stay editable).
+        let shape = match (p.expression(), p.base()) {
+            (Some(_), _) => p.value_at(0.0),
+            (None, Param::Animated { keys }) if !keys.is_empty() => keys[0].value.clone(),
+            _ => continue,
+        };
+        let comps: &[&str] = match shape {
             Value::Number(_) => &[""],
             Value::Vec2(_) => &["x", "y"],
             Value::Vec4(_) => &["r", "g", "b", "a"],
@@ -167,7 +172,7 @@ fn view_of(ws: &Workspace, n: Option<&Node>) -> View {
             }
             for i in 0..=64 {
                 let f = t0 + (t1 - t0) * i as f64 / 64.0;
-                if let Some(v) = component(&p.value_at(f), c.comp) {
+                if let Some(v) = ws.sample_value(&n.id, &c.param, f).and_then(|v| component(&v, c.comp)) {
                     lo = lo.min(v);
                     hi = hi.max(v);
                 }
@@ -443,7 +448,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
         let pts = (0..=steps)
             .filter_map(|i| {
                 let f = view.t0 + (view.t1 - view.t0) * i as f64 / steps as f64;
-                component(&p.value_at(f), c.comp).map(|v| (f, v))
+                ws.sample_value(&n.id, &c.param, f).and_then(|v| component(&v, c.comp)).map(|v| (f, v))
             })
             .collect();
         lines.push(Line { pts, strong });

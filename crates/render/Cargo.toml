@@ -9,6 +9,7 @@ repository.workspace = true
 kompy-core.workspace = true
 kompy-media.workspace = true
 kompy-3d = { path = "../3d" }
+kompy-script = { path = "../script" }
 wgpu.workspace = true
 pollster.workspace = true
 anyhow.workspace = true

@@ -86,7 +86,9 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
                 k.len() >= 2 && k.windows(2).any(|w| w[0].value != w[1].value && w[0].frame < b && w[1].frame > a)
             });
             let video = n.kind == "video" && n.visible_at(a) && n.visible_at(b);
-            keyed || video
+            // Expression-driven params count as animated.
+            let scripted = n.params.values().any(|p| p.expression().is_some());
+            keyed || video || scripted
         });
         if let Some(n) = animated {
             report.issues.push(ctx.issue(

@@ -126,8 +126,7 @@ impl Renderer {
             bail!("follow: {} ({}) is not a character node", n.id, n.kind);
         }
         let kind = self.kinds.get("character").ok_or_else(|| anyhow!("character kind missing"))?;
-        let values: BTreeMap<String, Value> =
-            kind.spec.params.iter().map(|p| (p.name.clone(), n.param_at(&p.name, frame as f64).unwrap_or(p.default.clone()))).collect();
+        let values = self.param_values(project, &n, kind, frame as f64)?;
         let (_, posed, size) = self.posed_character(dir, &values)?;
         let Some(p) = posed.contacts.get(point) else {
             let names: Vec<&String> = posed.contacts.keys().collect();
