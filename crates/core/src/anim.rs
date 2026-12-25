@@ -10,11 +10,16 @@ pub enum Interp {
     #[default]
     Linear,
     Bezier,
+    /// A damped spring toward the next key: overshoots and settles exactly
+    /// on it. `ease[0]` is the bounce, 0 (no overshoot) to 1 (springy).
+    Spring,
 }
 
 /// A keyframe. `interp` and `ease` describe the segment leaving this key.
 /// `ease` is a CSS-style cubic bezier `[x1, y1, x2, y2]` in normalized
-/// time/value space, used when `interp` is `bezier`.
+/// time/value space, used when `interp` is `bezier`; for `spring`,
+/// `ease[0]` is the bounce. `marker` attaches the key to a named marker:
+/// moving the marker moves the key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
     pub id: String,
@@ -24,6 +29,8 @@ pub struct Keyframe {
     pub interp: Interp,
     #[serde(default = "default_ease", skip_serializing_if = "is_default_ease")]
     pub ease: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<String>,
 }
 
 pub fn default_ease() -> [f64; 4] {
@@ -80,6 +87,7 @@ fn sample(keys: &[Keyframe], frame: f64) -> Value {
         Interp::Hold => 0.0,
         Interp::Linear => t,
         Interp::Bezier => cubic_ease(a.ease, t),
+        Interp::Spring => spring_ease(a.ease[0], t),
     };
     a.value.lerp(&b.value, t)
 }
@@ -121,6 +129,30 @@ pub fn cubic_ease(e: [f64; 4], t: f64) -> f64 {
     bez(y1, y2, s)
 }
 
+/// Damped harmonic oscillator from 0 to 1 over t in [0, 1]. `bounce` 0 is
+/// critically damped (no overshoot); higher values overshoot and ring.
+/// Tuned to settle by t = 1, then corrected so it lands exactly on 1.
+pub fn spring_ease(bounce: f64, t: f64) -> f64 {
+    let raw = |t: f64| {
+        let zeta = 1.0 - bounce.clamp(0.0, 0.95);
+        // Envelope e^(-zeta * omega * t) is about 0.001 at t = 1.
+        let omega = 6.9 / zeta;
+        if zeta >= 1.0 {
+            1.0 - (-omega * t).exp() * (1.0 + omega * t)
+        } else {
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let k = zeta / (1.0 - zeta * zeta).sqrt();
+            1.0 - (-zeta * omega * t).exp() * ((wd * t).cos() + k * (wd * t).sin())
+        }
+    };
+    let t = t.clamp(0.0, 1.0);
+    raw(t) + (1.0 - raw(1.0)) * t * t * t
+}
+
+/// Overshoot ("back") bezier presets: past the target, then back.
+pub const EASE_BACK_OUT: [f64; 4] = [0.34, 1.56, 0.64, 1.0];
+pub const EASE_BACK_IN_OUT: [f64; 4] = [0.68, -0.6, 0.32, 1.6];
+
 /// Ease presets (CSS names): the segment leaving a key accelerates in,
 /// decelerates out, or both.
 pub const EASE_IN: [f64; 4] = [0.42, 0.0, 1.0, 1.0];
@@ -146,4 +178,24 @@ pub fn ease_point_from_handle(f: f64, v: f64, f0: f64, v0: f64, f1: f64, v1: f64
     let scale = if dv.abs() < 1e-9 { fallback_range.max(1e-9) } else { dv };
     let y = ((v - v0) / scale).clamp(-2.0, 3.0);
     (x, y)
+}
+
+#[cfg(test)]
+mod spring_tests {
+    use super::*;
+
+    #[test]
+    fn spring_starts_overshoots_and_settles_exactly() {
+        for bounce in [0.0, 0.3, 0.7] {
+            assert!(spring_ease(bounce, 0.0).abs() < 1e-12);
+            assert!((spring_ease(bounce, 1.0) - 1.0).abs() < 1e-12, "lands on the next key");
+        }
+        let peak = (0..=1000).map(|i| spring_ease(0.6, i as f64 / 1000.0)).fold(f64::MIN, f64::max);
+        assert!(peak > 1.05, "a bouncy spring overshoots ({peak})");
+        let peak0 = (0..=1000).map(|i| spring_ease(0.0, i as f64 / 1000.0)).fold(f64::MIN, f64::max);
+        assert!(peak0 <= 1.0 + 1e-9, "a critically damped spring does not overshoot ({peak0})");
+        // Back-out bezier overshoots too.
+        let back = (0..=100).map(|i| cubic_ease(EASE_BACK_OUT, i as f64 / 100.0)).fold(f64::MIN, f64::max);
+        assert!(back > 1.05);
+    }
 }

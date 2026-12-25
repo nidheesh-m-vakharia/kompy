@@ -137,6 +137,9 @@ pub struct Node {
     pub time: Option<TimeRange>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bypass: bool,
+    /// Locked by the person: no command may change this node.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -162,11 +165,38 @@ pub struct Project {
     /// Named times (e.g. `doc_lands`), by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<String, Marker>,
+    /// Review comments pinned to a time (and optionally a node).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
+}
+
+// ---- collaboration: comments ---------------------------------------------
+
+/// A review note pinned to a frame and optionally a node ("0:43 feels off").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: String,
+    pub frame: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+    /// "user" or the agent's name.
+    pub author: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<Reply>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reply {
+    pub author: String,
+    pub text: String,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { schema: SCHEMA_VERSION, settings: Settings::default(), nodes: BTreeMap::new(), markers: BTreeMap::new() }
+        Self { schema: SCHEMA_VERSION, settings: Settings::default(), nodes: BTreeMap::new(), markers: BTreeMap::new(), comments: Vec::new() }
     }
 }
 
@@ -249,6 +279,40 @@ impl Project {
     /// Frame of a named marker.
     pub fn marker_frame(&self, name: &str) -> Option<i64> {
         self.markers.get(name).map(|m| m.frame)
+    }
+
+    /// Moves a marker and everything attached to it (keyframes now; other
+    /// marker-attached data hooks in here). Returns how many keys moved.
+    /// Fails if a moved key would land on another key of the same param;
+    /// callers apply to a copy, so a failure changes nothing.
+    pub fn retime_marker(&mut self, name: &str, new_frame: i64) -> Result<usize, String> {
+        let mut moved = 0;
+        for node in self.nodes.values_mut() {
+            for (pname, p) in node.params.iter_mut() {
+                let Param::Animated { keys } = p else { continue };
+                let mut changed = false;
+                for k in keys.iter_mut() {
+                    if k.marker.as_deref() == Some(name) && k.frame != new_frame {
+                        k.frame = new_frame;
+                        changed = true;
+                        moved += 1;
+                    }
+                }
+                if changed {
+                    keys.sort_by_key(|k| k.frame);
+                    if keys.windows(2).any(|w| w[0].frame == w[1].frame) {
+                        return Err(format!(
+                            "moving marker {name:?} to frame {new_frame} would put two keyframes of {}.{pname} on one frame; detach or delete one first",
+                            node.id
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(m) = self.markers.get_mut(name) {
+            m.frame = new_frame;
+        }
+        Ok(moved)
     }
 
     /// Everything except the nodes: the part undo snapshots as a whole.

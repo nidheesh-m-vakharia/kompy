@@ -188,9 +188,17 @@ impl Session {
         actor: Actor,
         merge_key: Option<String>,
     ) -> Result<ApplyResult, CommandError> {
+        let mut cmd = cmd;
+        stamp_authors(&mut cmd, &actor);
+        if actor.is_agent() && unlocks(&cmd) {
+            return Err(CommandError(
+                "only the person can unlock a node; ask them to unlock it in the app if it needs to change".into(),
+            ));
+        }
         let mut next = self.project.clone();
         let mut applied = Applied::default();
         apply(&mut next, &self.catalog, &cmd, &mut applied)?;
+        check_locks(&self.project, &next)?;
         let (before, after) = diff(&self.project, &next);
         self.project = next;
         let label = cmd.label();
@@ -296,6 +304,54 @@ impl Session {
 }
 
 /// Before/after state of every node and the settings that differ.
+// ---- collaboration: authorship and locks -----------------------------------
+
+impl Actor {
+    /// "user" or the agent's name, as recorded on comments.
+    pub fn name(&self) -> String {
+        match self {
+            Actor::User => "user".into(),
+            Actor::Agent(n) => n.clone(),
+        }
+    }
+}
+
+/// Comment authors come from who applies the command, never the payload.
+fn stamp_authors(cmd: &mut Command, actor: &Actor) {
+    match cmd {
+        Command::AddComment { author, .. } | Command::ReplyComment { author, .. } => *author = actor.name(),
+        Command::Batch { commands } => commands.iter_mut().for_each(|c| stamp_authors(c, actor)),
+        _ => {}
+    }
+}
+
+fn unlocks(cmd: &Command) -> bool {
+    match cmd {
+        Command::SetLock { locked: false, .. } => true,
+        Command::Batch { commands } => commands.iter().any(unlocks),
+        _ => false,
+    }
+}
+
+/// A locked node may not change in any way except being unlocked.
+fn check_locks(old: &Project, new: &Project) -> Result<(), CommandError> {
+    for (id, n) in &old.nodes {
+        if !n.locked {
+            continue;
+        }
+        match new.nodes.get(id) {
+            Some(m) if !m.locked || m == n => {}
+            _ => {
+                return Err(CommandError(format!(
+                    "{id} ({}) is locked by the person, so it cannot be changed or deleted (connections into it count too); ask them to unlock it",
+                    n.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn diff(old: &Project, new: &Project) -> (Changes, Changes) {
     let mut before = Changes::default();
     let mut after = Changes::default();

@@ -9,10 +9,11 @@ pub mod policy;
 pub mod session;
 pub mod spec;
 pub mod value;
+pub mod versions;
 
 pub use anim::{Interp, Keyframe, Param};
 pub use command::{Command, CommandError};
-pub use model::{Link, Marker, MotionBlur, Node, NodeId, Precision, Project, Settings, Tempo, TimeRange, new_id};
+pub use model::{Comment, Link, Marker, MotionBlur, Node, NodeId, Precision, Project, Reply, Settings, Tempo, TimeRange, new_id};
 pub use session::{Actor, Event, EventKind, Session, SharedSession};
 pub use spec::{Catalog, NodeKindSpec, ParamSpec, ParamType, PortSpec, PortType};
 pub use value::{BezierPath, PathPoint, Rational, Value};
