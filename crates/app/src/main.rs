@@ -2,6 +2,8 @@
 
 mod actions;
 mod assets;
+mod audio_lanes;
+mod audio_playback;
 mod curves;
 mod export_ui;
 mod graph;

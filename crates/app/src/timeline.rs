@@ -492,6 +492,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                 ),
         )
         .child(body)
+        .child(crate::audio_lanes::render(ws, cx))
 }
 
 fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspace>) -> impl IntoElement {
