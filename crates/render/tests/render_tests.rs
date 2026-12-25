@@ -153,3 +153,27 @@ fn trimmed_effect_passes_its_input_through_outside_its_range() {
     // Inside the merge's range but outside the source's: the source is transparent.
     assert!(close(at(&mut r, 12), [1.0; 4]));
 }
+
+#[test]
+fn cache_budget_holds_during_a_large_render() {
+    let (mut small, rb, mut s) = setup();
+    let mut big = Renderer::new(small.gpu().clone()).unwrap();
+    s.apply(Command::SetSettings { settings: Settings { width: 256, height: 256, ..Default::default() } }, Actor::User).unwrap();
+    // 256x256 Rgba16Float = 512 KiB per texture; allow about 8.
+    small.set_cache_budget(4 << 20);
+    add(&mut s, "solid", "n0", &[("color", Value::Vec4([0.01, 0.0, 0.0, 1.0]))], &[]);
+    for i in 1..60 {
+        let (id, prev) = (format!("n{i}"), format!("n{}", i - 1));
+        add(&mut s, "exposure", &id, &[("offset", Value::Number(0.01))], &[("source", &prev)]);
+    }
+    let req = RenderRequest { project: s.project(), dir: None, node: "n59", frame: 0, scale: 1.0 };
+    let a = small.render(&req).unwrap();
+    assert!(small.cache_bytes() <= 4 << 20, "cache holds {} bytes over a 4 MiB budget", small.cache_bytes());
+    let b = big.render(&req).unwrap();
+    // Mid-render eviction and texture reuse must not change any pixel.
+    let pa = rb.read(small.gpu(), &a.tex, Encoding::LinearPremultiplied).unwrap();
+    let pb = rb.read(big.gpu(), &b.tex, Encoding::LinearPremultiplied).unwrap();
+    assert_eq!(pa.data, pb.data);
+    // And the chain really applied every node (f16 rounding aside).
+    assert!((pa.pixel(10, 10)[0] - 0.60).abs() < 0.02, "{:?}", pa.pixel(10, 10));
+}

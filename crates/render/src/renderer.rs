@@ -84,6 +84,8 @@ pub struct Renderer {
     /// Frame rate of the project being rendered (for video time mapping).
     project_fps: f64,
     tick: u64,
+    /// Incremented on every cache access, for LRU order within a render.
+    clock: u64,
     pub stats: RenderStats,
 }
 
@@ -119,6 +121,7 @@ impl Renderer {
             host: Default::default(),
             project_fps: 30.0,
             tick: 0,
+            clock: 0,
             stats: RenderStats::default(),
         })
     }
@@ -158,7 +161,7 @@ impl Renderer {
         let mut visiting = Vec::new();
         let out = self.eval(req, &node.id.clone(), &mut encoder, &mut visiting)?;
         self.gpu.queue.submit([encoder.finish()]);
-        self.evict();
+        self.evict(Some(out.signature));
         Ok(out)
     }
 
@@ -232,7 +235,7 @@ impl Renderer {
         let signature = hasher.finish();
 
         if let Some(e) = self.cache.get_mut(&signature) {
-            e.last_used = self.tick;
+            e.last_used = { self.clock += 1; self.clock };
             self.stats.cache_hits += 1;
             return Ok(Rendered { tex: e.tex.clone(), signature });
         }
@@ -324,7 +327,8 @@ impl Renderer {
             }
         }
         let tex = Arc::new(result);
-        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: self.tick });
+        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: { self.clock += 1; self.clock } });
+        self.evict(Some(signature));
         self.stats.nodes_rendered += 1;
         Ok(Rendered { tex, signature })
     }
@@ -392,13 +396,13 @@ impl Renderer {
         ("transparent", w, h, precision as u8).hash(&mut hasher);
         let signature = hasher.finish();
         if let Some(e) = self.cache.get_mut(&signature) {
-            e.last_used = self.tick;
+            e.last_used = { self.clock += 1; self.clock };
             return Ok(Rendered { tex: e.tex.clone(), signature });
         }
         // A new (not pooled) texture: wgpu zero-initializes it.
         let _ = encoder;
         let tex = Arc::new(self.new_texture(w, h, precision));
-        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: self.tick });
+        self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: { self.clock += 1; self.clock } });
         Ok(Rendered { tex, signature })
     }
 
@@ -426,25 +430,27 @@ impl Renderer {
     }
 
     /// Drops least-recently-used results until the cache fits its budget.
-    /// Entries used by the current render are kept.
-    fn evict(&mut self) {
+    /// Runs after every node during a render, so a large graph never holds
+    /// more than the budget; `keep` (the texture just produced) stays. A
+    /// texture evicted mid-render may be reused by a later node in the same
+    /// command encoder: commands run in order, so that is safe.
+    fn evict(&mut self, keep: Option<u64>) {
         let mut total = self.cache_bytes();
         if total <= self.cache_budget {
             return;
         }
         let mut entries: Vec<(u64, u64, u64)> =
-            self.cache.iter().map(|(k, e)| (e.last_used, *k, e.tex.bytes())).collect();
+            self.cache.iter().filter(|(k, _)| Some(**k) != keep).map(|(k, e)| (e.last_used, *k, e.tex.bytes())).collect();
         entries.sort();
-        for (last_used, key, bytes) in entries {
-            if total <= self.cache_budget || last_used == self.tick {
+        for (_, key, bytes) in entries {
+            if total <= self.cache_budget {
                 break;
             }
             if let Some(e) = self.cache.remove(&key)
                 && let Ok(tex) = Arc::try_unwrap(e.tex)
+                && self.pool.len() < 8
             {
-                if self.pool.len() < 8 {
-                    self.pool.push(tex);
-                }
+                self.pool.push(tex);
             }
             total -= bytes;
         }

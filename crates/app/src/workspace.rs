@@ -120,6 +120,7 @@ pub struct Workspace {
     pub agent_render: Option<kompy_agent::RenderFn>,
     /// The MCP socket listener; dropping it removes the socket.
     pub agent: Option<kompy_agent::AgentHandle>,
+    pub perf: Option<crate::perf::Perf>,
     space_held: bool,
     space_used: bool,
     gesture_seq: u64,
@@ -189,6 +190,7 @@ impl Workspace {
             export_progress: None,
             agent_render: None,
             agent: None,
+            perf: crate::perf::enabled().then(Default::default),
             space_held: false,
             space_used: false,
             gesture_seq: 0,
@@ -430,6 +432,9 @@ impl Workspace {
         self.viewer.in_flight = false;
         match resp {
             Response::Frame(f) => {
+                if let Some(p) = &mut self.perf {
+                    p.first_viewer_frame();
+                }
                 self.viewer.frame = Some(f);
                 self.viewer.error = None;
             }
@@ -1011,6 +1016,12 @@ pub fn trim_num(x: f64) -> String {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let perf_start = self.perf.as_mut().map(|p| p.frame_start());
+        if perf_start.is_some() {
+            // Keep the canvas moving so every frame repaints every node.
+            self.pan.x += if (self.revision + self.gesture_seq) % 2 == 0 { 0.5 } else { -0.5 };
+            window.request_animation_frame();
+        }
         self.ensure_worker(window, cx);
         self.tick_playback(window, cx);
         for note in self.pending_notes.drain(..) {
@@ -1043,7 +1054,7 @@ impl Render for Workspace {
             .bg(theme::app_bg())
             .text_color(theme::text())
             .text_size(px(12.0));
-        Self::register_actions(root, cx)
+        let el = Self::register_actions(root, cx)
             .child(crate::panels::titlebar(self, window, cx))
             .child(
                 gpui_component::v_resizable("main-v")
@@ -1071,6 +1082,10 @@ impl Render for Workspace {
                             .size_range(px(120.0)..px(560.0))
                             .child(crate::timeline::render(self, cx)),
                     ),
-            )
+            );
+        if let (Some(p), Some(t)) = (&mut self.perf, perf_start) {
+            p.frame_built(t);
+        }
+        el
     }
 }

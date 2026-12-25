@@ -6,6 +6,7 @@ mod export_ui;
 mod graph;
 mod inspector;
 mod palette;
+mod perf;
 mod panels;
 mod render_worker;
 mod theme;
@@ -39,6 +40,7 @@ fn apply_theme(cx: &mut App) {
 }
 
 fn main() {
+    perf::mark_launch();
     env_logger::init();
     let dir: Option<PathBuf> = std::env::args().nth(1).map(Into::into);
     // The catalog comes from the embedded node manifests; it needs no GPU.
