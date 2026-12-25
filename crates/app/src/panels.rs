@@ -34,6 +34,8 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     let dirty = ws.session.lock().is_dirty();
     let entity = cx.entity();
     let mode = ws.mode;
+    let agent_sock = ws.agent.as_ref().map(|a| a.socket.display().to_string());
+    let progress = ws.export_progress.map(|(_, d, t)| (d, t));
     let mode_button = |id: &'static str, icon: &str, m: ViewMode, tip: &'static str| {
         Button::new(id)
             .ghost()
@@ -53,7 +55,8 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
                 .child(
                     Button::new("file-menu").ghost().small().label("File").dropdown_menu(move |menu, _, _| {
                         menu.menu_with_icon("Save", theme::ricon("save"), Box::new(Save))
-                            .menu_with_icon("Import images...", theme::ricon("upload"), Box::new(Import))
+                            .menu_with_icon("Import media...", theme::ricon("upload"), Box::new(Import))
+                            .menu_with_icon("Export...", theme::ricon("download"), Box::new(Export))
                             .separator()
                             .menu_with_icon("Command palette", theme::ricon("command"), Box::new(OpenPalette))
                     }),
@@ -83,6 +86,52 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
                 .child(mode_button("mode-split", "split", ViewMode::Split, "Split (Cmd-2)"))
                 .child(mode_button("mode-viewer", "viewer", ViewMode::Viewer, "Viewer (Cmd-3)"))
                 .child(div().w(px(1.0)).h(px(16.0)).mx_1().bg(theme::gray(5)))
+                .when_some(agent_sock, |d, sock| {
+                    d.child(
+                        div()
+                            .id("agent-pill")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h(px(22.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme::gray(6))
+                            .text_size(px(11.0))
+                            .text_color(theme::gray(11))
+                            .child(theme::icon("stars", 11.0, theme::gray(11)))
+                            .child("Agent ready")
+                            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(format!("MCP: run `kompy mcp` (socket {sock})")).build(window, cx)),
+                    )
+                })
+                .when_some(progress, |d, (done, total)| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(80.0)).h(px(4.0)).rounded_full().bg(theme::gray(5)).child(
+                                div().h_full().rounded_full().bg(theme::gray(12)).w(gpui::relative(if total > 0 { done as f32 / total as f32 } else { 0.0 })),
+                            ))
+                            .child(div().text_size(px(11.0)).text_color(theme::gray(11)).child(format!("{done}/{total}")))
+                            .child(Button::new("cancel-export").ghost().xsmall().icon(theme::ricon("xmark")).tooltip("Cancel export").on_click(
+                                window.listener_for(&entity, |ws, _, _, cx| {
+                                    ws.cancel_export();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                })
+                .child(
+                    Button::new("export")
+                        .small()
+                        .ghost()
+                        .label("Export")
+                        .icon(theme::ricon("download"))
+                        .tooltip("Export (Cmd-E)")
+                        .on_click(window.listener_for(&entity, |ws, _, window, cx| ws.open_export(window, cx))),
+                )
                 .child(
                     Button::new("save")
                         .small()

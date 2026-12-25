@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use kompy_agent::{ExportManager, RenderFn, RenderJob};
+use kompy_agent::ExportManager;
 use kompy_core::{Actor, Command, Param, Session, Settings, Value};
-use kompy_media::encode::{Chroma, Codec, ExportSettings, FrameEncoding, JobState};
+use kompy_media::encode::{Chroma, Codec, ExportSettings, JobState};
 use kompy_render::{Encoding, Gpu, Readback, RenderRequest, Renderer};
 
 const USAGE: &str = "usage:
@@ -32,28 +32,6 @@ fn main() -> Result<()> {
 }
 
 /// A `RenderFn` over a headless GPU device, for headless MCP and export.
-fn headless_render_fn(gpu: Gpu, renderer: Renderer) -> RenderFn {
-    let readback = Readback::new(&gpu);
-    let state = std::sync::Mutex::new((renderer, readback));
-    Arc::new(move |job: RenderJob| {
-        let mut st = state.lock().unwrap();
-        let (renderer, readback) = &mut *st;
-        let r = renderer.render(&RenderRequest {
-            project: &job.project,
-            dir: job.dir.as_deref(),
-            node: &job.node,
-            frame: job.frame,
-            scale: job.scale,
-        })?;
-        let enc = match job.encoding {
-            FrameEncoding::SrgbStraight => Encoding::SrgbStraight,
-            FrameEncoding::Bt709Straight => Encoding::Bt709Straight,
-            FrameEncoding::LinearPremultiplied => Encoding::LinearPremultiplied,
-        };
-        readback.read(renderer.gpu(), &r.tex, enc)
-    })
-}
-
 fn encoders() -> Result<()> {
     let enc = kompy_media::encode::Encoders::detect();
     println!("ffmpeg: {}", enc.ffmpeg.as_deref().unwrap_or("not found"));
@@ -79,7 +57,8 @@ fn mcp(args: &[String]) -> Result<()> {
             s
         }
         .into_shared();
-        let render = headless_render_fn(gpu, renderer);
+        drop(renderer);
+        let render = kompy_agent::gpu_render_fn(gpu)?;
         let autosave = session.clone();
         return rt.block_on(async move {
             // Autosave while the agent works; the agent can also call save_project.
@@ -169,7 +148,8 @@ fn export(args: &[String]) -> Result<()> {
     if args.iter().any(|a| a == "--no-hardware") {
         s.hardware = false;
     }
-    let render = headless_render_fn(gpu, renderer);
+    drop(renderer);
+        let render = kompy_agent::gpu_render_fn(gpu)?;
     let exports = Arc::new(ExportManager::default());
     let t = std::time::Instant::now();
     let id = match exports.start(project, Some(dir.clone()), node, s, render) {

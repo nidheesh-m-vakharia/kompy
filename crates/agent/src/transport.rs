@@ -129,13 +129,13 @@ where
 
 /// Accepts MCP connections on `socket` forever; each gets its own session
 /// over the shared project. Removes a stale socket file first.
-pub async fn listen(session: SharedSession, render: RenderFn, socket: &Path) -> Result<()> {
+/// Exports started by agents go to `exports`, so a host can show them.
+pub async fn listen(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>, socket: &Path) -> Result<()> {
     if socket.exists() {
         std::fs::remove_file(socket)?;
     }
     let listener = UnixListener::bind(socket).with_context(|| format!("binding {}", socket.display()))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    let exports = Arc::new(ExportManager::default());
     loop {
         let (stream, _) = listener.accept().await?;
         let server = KompyServer::with_exports(session.clone(), render.clone(), exports.clone());
@@ -163,7 +163,12 @@ impl Drop for AgentHandle {
 
 /// For hosts without a tokio runtime (the GPUI app): starts a listener for
 /// the project on a background thread and registers it for `kompy mcp`.
-pub fn spawn_listener(session: SharedSession, render: RenderFn, project_dir: Option<&Path>) -> Result<AgentHandle> {
+pub fn spawn_listener(
+    session: SharedSession,
+    render: RenderFn,
+    exports: Arc<ExportManager>,
+    project_dir: Option<&Path>,
+) -> Result<AgentHandle> {
     let socket = socket_path_for(project_dir)?;
     let registry_file = socket.with_extension("json");
     let entry = RegistryEntry {
@@ -176,7 +181,7 @@ pub fn spawn_listener(session: SharedSession, render: RenderFn, project_dir: Opt
     let sock = socket.clone();
     std::thread::Builder::new().name("kompy-agent".into()).spawn(move || {
         runtime.block_on(async move {
-            if let Err(e) = listen(session, render, &sock).await {
+            if let Err(e) = listen(session, render, exports, &sock).await {
                 log::error!("agent listener stopped: {e:#}");
             }
         })

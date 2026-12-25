@@ -44,3 +44,29 @@ pub struct RenderJob {
 /// Renders a job and reads it back to CPU memory. Called from worker
 /// threads; may block.
 pub type RenderFn = Arc<dyn Fn(RenderJob) -> anyhow::Result<Pixels> + Send + Sync>;
+
+/// A `RenderFn` backed by its own renderer (and cache) on `gpu`. The app
+/// passes GPUI's shared device; the CLI a headless one.
+pub fn gpu_render_fn(gpu: kompy_render::Gpu) -> anyhow::Result<RenderFn> {
+    use kompy_render::{Encoding, Readback, RenderRequest, Renderer};
+    let renderer = Renderer::new(gpu.clone())?;
+    let readback = Readback::new(&gpu);
+    let state = parking_lot::Mutex::new((renderer, readback));
+    Ok(Arc::new(move |job: RenderJob| {
+        let mut st = state.lock();
+        let (renderer, readback) = &mut *st;
+        let r = renderer.render(&RenderRequest {
+            project: &job.project,
+            dir: job.dir.as_deref(),
+            node: &job.node,
+            frame: job.frame,
+            scale: job.scale,
+        })?;
+        let enc = match job.encoding {
+            FrameEncoding::SrgbStraight => Encoding::SrgbStraight,
+            FrameEncoding::Bt709Straight => Encoding::Bt709Straight,
+            FrameEncoding::LinearPremultiplied => Encoding::LinearPremultiplied,
+        };
+        readback.read(renderer.gpu(), &r.tex, enc)
+    }))
+}

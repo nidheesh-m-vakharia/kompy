@@ -27,6 +27,7 @@ actions!(
         LastFrame,
         ViewerFit,
         ViewerActualSize,
+        Export,
     ]
 );
 
@@ -57,5 +58,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-3", ViewViewer, c),
         KeyBinding::new("cmd-b", ToggleBypass, c),
         KeyBinding::new("cmd-0", ViewerFit, c),
+        KeyBinding::new("cmd-e", Export, c),
     ]);
 }

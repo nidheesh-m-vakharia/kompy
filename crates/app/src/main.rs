@@ -2,6 +2,7 @@
 
 mod actions;
 mod assets;
+mod export_ui;
 mod graph;
 mod inspector;
 mod palette;

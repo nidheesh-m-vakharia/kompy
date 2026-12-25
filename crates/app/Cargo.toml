@@ -22,7 +22,9 @@ parking_lot.workspace = true
 kompy-core.workspace = true
 kompy-render.workspace = true
 kompy-media.workspace = true
+kompy-agent = { path = "../agent" }
 gpui-component.workspace = true
 gpui-component-assets.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 schemars = "1"

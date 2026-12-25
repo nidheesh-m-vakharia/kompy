@@ -3810,6 +3810,7 @@ dependencies = [
  "gpui_ce_components_assets",
  "gpui_ce_platform",
  "gpui_ce_wgpu",
+ "kompy-agent",
  "kompy-core",
  "kompy-media",
  "kompy-render",
@@ -3817,6 +3818,7 @@ dependencies = [
  "parking_lot",
  "schemars",
  "serde",
+ "serde_json",
  "wgpu",
 ]
 

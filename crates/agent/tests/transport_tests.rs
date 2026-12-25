@@ -59,7 +59,7 @@ async fn unix_socket_listener_serves_and_registers() {
     let (render, catalog) = render_fn();
     let proj = tempfile::tempdir().unwrap();
     let session = Session::with_project(catalog, Default::default(), Some(proj.path().to_path_buf())).into_shared();
-    let handle = kompy_agent::spawn_listener(session.clone(), render, Some(proj.path())).unwrap();
+    let handle = kompy_agent::spawn_listener(session.clone(), render, Default::default(), Some(proj.path())).unwrap();
     let meta = std::fs::metadata(handle.socket.parent().unwrap()).unwrap();
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777, 0o700, "socket dir is private");
     assert_eq!(kompy_agent::find_socket(Some(proj.path())).unwrap(), handle.socket);

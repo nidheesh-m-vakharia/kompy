@@ -111,6 +111,15 @@ pub struct Workspace {
     pub viewer_pan: Point<f32>,
     pub viewer_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub left_tab: usize,
+    /// Export dialog state, the shared export manager (agents use it too),
+    /// and (job, done, total) while an export runs.
+    pub export_form: Option<crate::export_ui::ExportForm>,
+    pub exports: std::sync::Arc<kompy_agent::ExportManager>,
+    pub export_progress: Option<(u64, u64, u64)>,
+    /// Renders for exports and agents on the shared device (own cache).
+    pub agent_render: Option<kompy_agent::RenderFn>,
+    /// The MCP socket listener; dropping it removes the socket.
+    pub agent: Option<kompy_agent::AgentHandle>,
     space_held: bool,
     space_used: bool,
     gesture_seq: u64,
@@ -175,6 +184,11 @@ impl Workspace {
             viewer_pan: point(0.0, 0.0),
             viewer_bounds: Rc::new(Cell::new(Bounds::default())),
             left_tab: 0,
+            export_form: None,
+            exports: Default::default(),
+            export_progress: None,
+            agent_render: None,
+            agent: None,
             space_held: false,
             space_used: false,
             gesture_seq: 0,
@@ -381,7 +395,21 @@ impl Workspace {
             return;
         };
         let (device, queue) = *ctx;
-        match RenderWorker::start(Gpu::new(device, queue)) {
+        let gpu = Gpu::new(device, queue);
+        // Agents and exports get their own renderer on the same device, so
+        // their frames never wait behind (or evict) the viewer's.
+        match kompy_agent::gpu_render_fn(gpu.clone()) {
+            Ok(render) => {
+                let dir = self.dir();
+                match kompy_agent::spawn_listener(self.session.clone(), render.clone(), self.exports.clone(), dir.as_deref()) {
+                    Ok(handle) => self.agent = Some(handle),
+                    Err(e) => log::warn!("agent listener not started: {e:#}"),
+                }
+                self.agent_render = Some(render);
+            }
+            Err(e) => log::warn!("agent renderer not started: {e:#}"),
+        }
+        match RenderWorker::start(gpu) {
             Ok((worker, mut rx)) => {
                 self.viewer.worker = Some(worker);
                 cx.spawn(async move |this, cx| {
@@ -796,6 +824,7 @@ impl Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|ws, a: &AddNode, _, cx| ws.add_node(&a.kind, cx)))
+            .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_export(window, cx)))
     }
 
     pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
