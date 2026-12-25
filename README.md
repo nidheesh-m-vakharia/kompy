@@ -46,6 +46,41 @@ what was wrong and what is valid. Agent file access is limited to the project
 folder and paths the person approved in
 `~/Library/Application Support/kompy/approved_paths.json`.
 
+**Made for agents that cannot watch or listen:**
+
+- **Frames:** `render_frame` by frame, seconds, bars and beats, or marker,
+  with region zoom at full resolution; `contact_sheet` gives a labeled grid
+  over a time range.
+- **Check report:** `check` lists issues, each with a time, an element and a
+  suggested fix:
+  - blank, frozen and jumpy frames, unsafe flashing (WCAG 2.3.1), boredom
+  - cropped, overlapping or low-contrast text
+  - style-lock rules
+  - sync offsets to markers in ms
+  - audio loudness, true peak, clipping, clicks, music masking the voice,
+    silence
+- **One clock:**
+  - named markers on a seconds, frames and bars-and-beats timeline
+  - keyframes and audio clips that move with their marker (`move_marker`)
+  - spring and overshoot easing, and multi-sample motion blur
+- **Sound:**
+  - voice, music and SFX clips mixed through ffmpeg, with the music ducked
+    under the voice (sidechain)
+  - one-step voice clean-up (`clean_voice`)
+  - playback and line-by-line recording in the app
+  - `transcribe` and a script check when whisper.cpp is installed
+- **Working with people:**
+  - comments pinned to a time and a node
+  - locks the agent cannot remove
+  - named versions to restore or compare (`save_version`,
+    `restore_version`)
+- **Layouts and characters:**
+  - 16:9 and 9:16 from one project, with per-layout overrides
+  - SVG character sheets with poses, blinks, mouth shapes and contact
+    points other layers can follow
+- **Reference matching:** `analyze_reference` returns shot lengths, pacing,
+  palette and scale changes from a reference video.
+
 **Export:** H.264, H.265, AV1, VP9, ProRes 422/422 HQ/4444 (with alpha),
 DNxHR LB/SQ/HQ/HQX/444 in MP4, MOV, MKV or WebM; PNG, JPEG, TIFF, OpenEXR
 and WebP sequences; animated GIF. Settings for size, frame rate, quality or

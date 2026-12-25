@@ -3,6 +3,8 @@
 mod actions;
 mod assets;
 mod comments;
+mod audio_lanes;
+mod audio_playback;
 mod curves;
 mod export_ui;
 mod graph;

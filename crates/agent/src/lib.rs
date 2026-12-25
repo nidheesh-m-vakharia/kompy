@@ -13,6 +13,7 @@
 //! The `kompy mcp` CLI is a stdio bridge to that socket.
 
 pub mod check;
+mod audio_tools;
 mod export;
 pub mod frames;
 mod server;

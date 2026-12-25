@@ -219,6 +219,9 @@ pub struct Project {
     /// Review comments pinned to a time (and optionally a node).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
+    /// Voice, music and effects clips on the shared timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<crate::audio::AudioClip>,
 }
 
 /// A named output format. The base format is `settings.width/height`.
@@ -295,6 +298,7 @@ impl Default for Project {
             active_layout: None,
             style: StyleRules::default(),
             comments: Vec::new(),
+            audio: Vec::new(),
         }
     }
 }
@@ -461,5 +465,12 @@ impl Project {
     /// Everything except the nodes: the part undo snapshots as a whole.
     pub(crate) fn without_nodes(&self) -> Project {
         Project { nodes: BTreeMap::new(), ..self.clone() }
+    }
+}
+
+impl Project {
+    /// An audio clip by id, or by exact name if no id matches.
+    pub fn find_audio(&self, id_or_name: &str) -> Option<usize> {
+        self.audio.iter().position(|c| c.id == id_or_name).or_else(|| self.audio.iter().position(|c| c.name == id_or_name))
     }
 }

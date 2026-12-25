@@ -114,6 +114,7 @@ impl ExportManager {
         render: RenderFn,
     ) -> Result<u64, Vec<Problem>> {
         let format = project_format(&project);
+        let settings = with_project_audio(&project, dir.as_deref(), settings)?;
         let (resolved, problems) = encode::validate(&settings, format, self.encoders());
         if !problems.is_empty() {
             return Err(problems);
@@ -180,5 +181,28 @@ fn to_info(id: u64, e: &Entry) -> JobInfo {
         frames_done: done,
         frames_total: total,
         state: e.job.state.lock().clone(),
+    }
+}
+
+/// Video exports carry the project's audio mix (voice, music with ducking,
+/// effects) unless the settings already name an audio source. The mix is
+/// rendered into `<project>/.cache/audio/export` and offset to the export's
+/// first frame.
+fn with_project_audio(project: &Project, dir: Option<&Path>, mut s: ExportSettings) -> Result<ExportSettings, Vec<Problem>> {
+    if s.audio_from.is_some() || project.audio.iter().all(|c| c.muted) || s.codec.is_still() || s.codec == Codec::Gif {
+        return Ok(s);
+    }
+    let work = dir.map(|d| d.join(kompy_core::file::CACHE_DIR)).unwrap_or_else(std::env::temp_dir).join("audio").join("export");
+    match kompy_media::audio::mix_project(project, dir, &work) {
+        Ok(Some(stems)) => {
+            s.audio_offset_seconds = project.settings.seconds(s.start as f64).max(0.0);
+            s.audio_from = Some(stems.mix);
+            Ok(s)
+        }
+        Ok(None) => Ok(s),
+        Err(e) => Err(vec![Problem {
+            message: format!("the audio mix failed: {e:#}."),
+            fix: "fix or mute the clip named in the error (list_audio, set_audio).".into(),
+        }]),
     }
 }

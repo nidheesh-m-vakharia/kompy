@@ -353,3 +353,52 @@ async fn markers_comments_locks_and_versions() {
     assert!(!is_err(&r), "{}", text(&r));
     assert!(h.session.lock().project().nodes.contains_key("s"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_tools_add_edit_check_and_clean() {
+    let ok = std::process::Command::new(kompy_media::video::ffmpeg_bin()).arg("-version").output().is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("skipped: ffmpeg not found");
+        return;
+    }
+    let h = start().await;
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    for (f, src) in [("media/vo.wav", "anoisesrc=c=pink:a=0.3:r=48000:seed=3,tremolo=f=4:d=0.6"), ("media/bed.wav", "sine=f=220:sample_rate=48000,volume=2")] {
+        let st = std::process::Command::new(kompy_media::video::ffmpeg_bin())
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", src, "-t", "1", "-ac", "1"])
+            .arg(dir.join(f))
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let tools: Vec<String> = h.client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.to_string()).collect();
+    for t in ["add_audio", "set_audio", "remove_audio", "list_audio", "clean_voice", "check_audio", "transcribe"] {
+        assert!(tools.iter().any(|n| n == t), "{t} is listed");
+    }
+    let r = call(&h, "add_audio", json!({"file": "media/bed.wav", "role": "music", "name": "bed"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_audio", json!({"file": "media/vo.wav", "role": "voice", "name": "line_01", "start": 3})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_audio", json!({"file": "/etc/hosts"})).await;
+    assert!(is_err(&r), "outside file refused: {}", text(&r));
+    let r = call(&h, "set_audio", json!({"clip": "line_01", "patch": {"volume": 3}})).await;
+    assert!(is_err(&r) && text(&r).contains("gain_db"), "{}", text(&r));
+    let r = call(&h, "set_audio", json!({"clip": "line_01", "patch": {"gain_db": -2, "fade_in": 0.02}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let listed: Json = serde_json::from_str(&text(&call(&h, "list_audio", json!({})).await)).unwrap();
+    assert_eq!(listed["clips"][1]["gain_db"], json!(-2.0));
+    assert!((listed["clips"][1]["length_seconds"].as_f64().unwrap() - 1.0).abs() < 0.05);
+
+    let report: Json = serde_json::from_str(&text(&call(&h, "check_audio", json!({"target_lufs": -23})).await)).unwrap();
+    eprintln!("check_audio: {}", serde_json::to_string_pretty(&report).unwrap());
+    assert!(report["loudness"]["integrated_lufs"].as_f64().is_some());
+    assert!(report["issues"].as_array().unwrap().iter().all(|i| i["time_s"].is_number() && i["fix"].is_string()));
+
+    let r = call(&h, "clean_voice", json!({"clip": "line_01"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(h.session.lock().project().audio[1].file, "media/vo_clean.wav");
+    assert!(dir.join("media/vo.wav").exists(), "original kept");
+    h.session.lock().undo(Actor::User);
+    assert_eq!(h.session.lock().project().audio[1].file, "media/vo.wav", "clean-up is undoable");
+}

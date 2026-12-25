@@ -25,13 +25,13 @@ mod layout_tools;
 #[path = "collab.rs"]
 mod collab;
 
-type ToolResult = Result<CallToolResult, ErrorData>;
+pub(crate) type ToolResult = Result<CallToolResult, ErrorData>;
 
-fn ok_json(v: Json) -> ToolResult {
+pub(crate) fn ok_json(v: Json) -> ToolResult {
     Ok(CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&v).unwrap())]))
 }
 
-fn fail(msg: impl Into<String>) -> ToolResult {
+pub(crate) fn fail(msg: impl Into<String>) -> ToolResult {
     Ok(CallToolResult::error(vec![ContentBlock::text(msg.into())]))
 }
 
@@ -387,7 +387,15 @@ impl KompyServer {
 
     /// Shares an export manager (e.g. with the app's own export UI).
     pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() }
+        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() }
+    }
+
+    pub(crate) fn session(&self) -> &SharedSession {
+        &self.session
+    }
+
+    pub(crate) fn apply_cmd(&self, cmd: Command, peer: &Peer<RoleServer>) -> ToolResult {
+        self.apply(cmd, peer)
     }
 
     /// Applies a command as the agent, after enforcing the path policy.

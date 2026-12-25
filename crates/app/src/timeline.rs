@@ -660,8 +660,8 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
                 )
                 .child(div().flex_1().mx_3().relative().children(marks)),
         )
-        // Audio lanes (audio_lanes.rs) go here when present.
         .child(body)
+        .child(crate::audio_lanes::render(ws, cx))
 }
 
 fn trim(x: f64) -> String {

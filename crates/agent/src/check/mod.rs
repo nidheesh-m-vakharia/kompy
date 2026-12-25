@@ -10,12 +10,15 @@
 //! - [`text`]: text cropped by the frame, overlapping text, low contrast
 //! - [`style`]: the project's style-lock rules
 //! - [`sync`]: keyframes and layer edges near markers, offsets in ms
+//! - [`audio`]: mix loudness and peaks, clipping, clicks, masked voice,
+//!   silences (when the project has audio clips)
 //!
 //! To add a section (audio, say): add a module with
 //! `pub fn check(ctx: &Ctx, report: &mut CheckReport) -> anyhow::Result<()>`,
 //! put its findings in `report.issues` and any summary data in
 //! `report.sections["audio"]`, and add it to `run`.
 
+pub mod audio;
 pub mod picture;
 pub mod style;
 pub mod sync;
@@ -259,6 +262,7 @@ pub fn run(render: &RenderFn, project: Arc<Project>, dir: Option<PathBuf>, node:
     text::check(&ctx, &mut report)?;
     style::check(&ctx, &mut report)?;
     sync::check(&ctx, &mut report)?;
+    audio::check(&ctx, &mut report)?;
     report.issues.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.frame.cmp(&b.frame)).then(a.kind.cmp(&b.kind)));
     Ok(report)
 }

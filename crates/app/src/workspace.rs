@@ -116,6 +116,8 @@ pub struct Workspace {
     pub left_scroll: gpui::ScrollHandle,
     /// Timeline keyframe selection, gestures and curve-editor view.
     pub tl: crate::timeline::TimelineState,
+    /// Audio playback, recording and lane state.
+    pub audio: crate::audio_playback::AudioState,
     /// On-canvas viewer tools (see viewer_tools).
     pub tools: crate::viewer_tools::Tools,
     /// Export dialog state, the shared export manager (agents use it too),
@@ -195,6 +197,7 @@ impl Workspace {
             left_tab: 0,
             left_scroll: gpui::ScrollHandle::new(),
             tl: crate::timeline::TimelineState::new(cx),
+            audio: Default::default(),
             tools: Default::default(),
             export_form: None,
             exports: Default::default(),
@@ -1165,6 +1168,7 @@ impl Render for Workspace {
         }
         self.ensure_worker(window, cx);
         self.tick_playback(window, cx);
+        crate::audio_playback::sync(self, window, cx);
         for note in self.pending_notes.drain(..) {
             window.push_notification(note, cx);
         }
