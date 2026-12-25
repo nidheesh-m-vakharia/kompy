@@ -20,6 +20,9 @@ use serde_json::{Value as Json, json};
 use crate::export::{ExportManager, settings_from_export_node};
 use crate::{RenderFn, RenderJob};
 
+#[path = "collab.rs"]
+mod collab;
+
 type ToolResult = Result<CallToolResult, ErrorData>;
 
 fn ok_json(v: Json) -> ToolResult {
@@ -353,7 +356,7 @@ impl KompyServer {
 
     /// Shares an export manager (e.g. with the app's own export UI).
     pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() }
+        Self { session, render, exports, tool_router: Self::tool_router() + Self::collab_router() }
     }
 
     /// Applies a command as the agent, after enforcing the path policy.
@@ -648,7 +651,7 @@ impl KompyServer {
                     return fail(format!(
                         "batch command {i} ({c}) is not a valid command: {e}. Each needs \"op\" (add_node, delete_node, connect, \
                          disconnect, set_param, set_keyframe, delete_keyframe, move_node, rename_node, set_time_range, set_bypass, \
-                         set_settings) and that op's fields."
+                         set_settings, set_marker, attach_keyframe, add_comment, resolve_comment) and that op's fields."
                     ));
                 }
             }

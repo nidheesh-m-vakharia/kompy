@@ -234,3 +234,46 @@ async fn export_validates_then_runs() {
         assert!(dir.join(format!("out_{f:04}.png")).exists());
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn markers_comments_locks_and_versions() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "s"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_keyframes", json!({"node": "s", "param": "color", "keys": [{"frame": 1, "value": [1,0,0,1]}, {"frame": 8, "value": [0,1,0,1]}]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "move_marker", json!({"name": "hit", "seconds": 0.1})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(h.session.lock().project().marker_frame("hit"), Some(3));
+    let r = call(&h, "attach_keyframe", json!({"node": "s", "param": "color", "frame": 1, "marker": "hit"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "move_marker", json!({"name": "hit", "frame": 5})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let frames: Vec<i64> = h.session.lock().project().nodes["s"].params["color"].keys().iter().map(|k| k.frame).collect();
+    assert_eq!(frames, vec![5, 8]);
+
+    // The person comments and locks; the agent reads notes and cannot unlock.
+    {
+        let mut s = h.session.lock();
+        s.apply(kompy_core::Command::AddComment { id: Some("c1".into()), frame: 4, node: Some("s".into()), text: "too red".into(), author: String::new() }, Actor::User).unwrap();
+        s.apply(kompy_core::Command::SetLock { node: "s".into(), locked: true }, Actor::User).unwrap();
+    }
+    let r = call(&h, "list_comments", json!({})).await;
+    assert!(text(&r).contains("too red") && text(&r).contains("\"node_name\""), "{}", text(&r));
+    let r = call(&h, "set_params", json!({"node": "s", "params": {"color": [0,0,1,1]}})).await;
+    assert!(is_err(&r) && text(&r).contains("locked by the person"), "{}", text(&r));
+    let r = call(&h, "resolve_comment", json!({"id": "c1", "text": "left it: node is locked"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert!(h.session.lock().project().comments[0].resolved);
+
+    // Versions.
+    let r = call(&h, "save_version", json!({"name": "a"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    h.session.lock().apply(kompy_core::Command::SetLock { node: "s".into(), locked: false }, Actor::User).unwrap();
+    call(&h, "delete_node", json!({"node": "s"})).await;
+    let r = call(&h, "list_versions", json!({})).await;
+    assert!(text(&r).contains("\"added\"") && text(&r).contains("s (Solid)"), "{}", text(&r));
+    let r = call(&h, "restore_version", json!({"name": "a"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert!(h.session.lock().project().nodes.contains_key("s"));
+}
