@@ -78,7 +78,7 @@ fn key_button(ws: &Workspace, n: &Node, spec: &ParamSpec, cx: &mut Context<Works
         .text_center()
         .cursor_pointer()
         .text_color(if animated { theme::gray(12) } else { theme::gray(7) })
-        .hover_style(|d| d.text_color(theme::gray(11)))
+        .hover(|d| d.text_color(theme::gray(11)))
         .child(if on_key { "\u{25C6}" } else { "\u{25C7}" })
         .on_mouse_down(
             MouseButton::Left,

@@ -81,7 +81,13 @@ Options checked (December 2026):
   samples that texture directly in GPUI's render pass.
 
 **Decision: `gpui-ce =0.3.0`, `gpui_ce_platform =0.3.0` (feature
-`macos-wgpu`), `gpui_ce_wgpu =0.3.0` (feature `custom-gpu`).** The renderer
+`macos-wgpu`), `gpui_ce_wgpu =0.3.0` (feature `custom-gpu`), plus
+`gpui_ce_components =0.3.0` (shadcn-style component library) for UI
+controls.** The 0.3.0 release of `gpui_ce_macos` deadlocks when the first
+window opens (an `if let` holds the platform lock while the launch callback
+re-locks it); it is vendored in `third_party/gpui_ce_macos` with that fix
+and applied through `[patch.crates-io]`. Drop the patch when 0.3.1+ ships
+the upstream fix. The renderer
 uses the exact `wgpu` version gpui-ce links (29.x) so the device is shared.
 The viewer image never leaves the GPU: render graph -> linear Rgba16Float
 texture -> display-transform pass -> Rgba8Unorm (sRGB-encoded) texture ->

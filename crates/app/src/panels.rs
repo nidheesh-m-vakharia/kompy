@@ -28,7 +28,7 @@ fn list_row(id: String, selected: bool) -> gpui::Stateful<gpui::Div> {
         .gap_2()
         .cursor_pointer()
         .when(selected, |d| d.bg(theme::gray(5)))
-        .when(!selected, |d| d.hover_style(|d| d.bg(theme::gray(3))))
+        .when(!selected, |d| d.hover(|d| d.bg(theme::gray(3))))
 }
 
 /// Draggable title bar with room for the traffic lights.
@@ -69,7 +69,7 @@ pub fn titlebar(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEle
                 .h(px(26.0))
                 .rounded_md()
                 .cursor_pointer()
-                .hover_style(|d| d.bg(theme::gray(4)))
+                .hover(|d| d.bg(theme::gray(4)))
                 .text_color(theme::gray(11))
                 .child("Save")
                 .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, cx| {
@@ -172,7 +172,7 @@ pub fn left(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement
                     .rounded_md()
                     .cursor_pointer()
                     .text_color(theme::gray(11))
-                    .hover_style(|d| d.bg(theme::gray(4)))
+                    .hover(|d| d.bg(theme::gray(4)))
                     .child(theme::icon("upload", 12.0, theme::gray(11)))
                     .child("Import")
                     .on_mouse_down(MouseButton::Left, cx.listener(|ws, _, _, cx| ws.import_dialog(cx))),

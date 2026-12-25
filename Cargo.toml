@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,12 +9,13 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# GPUI community edition, pinned to a commit: the viewer depends on its
-# custom-gpu API, and the 0.3.0 release deadlocks opening a window on macOS
-# (fixed on main). See DESIGN.md section 3.
-gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "7b7813b15e17ecb1ab5a83ba68b87697f5f8d3db", features = ["custom-gpu", "font-kit"] }
-gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/gpui-ce/gpui-ce", rev = "7b7813b15e17ecb1ab5a83ba68b87697f5f8d3db", features = ["macos-wgpu", "font-kit"] }
-gpui_wgpu = { package = "gpui_ce_wgpu", git = "https://github.com/gpui-ce/gpui-ce", rev = "7b7813b15e17ecb1ab5a83ba68b87697f5f8d3db", features = ["custom-gpu"] }
+# GPUI community edition 0.3.0 (crates.io), which the gpui_ce_components
+# library targets. gpui_ce_macos is vendored with a deadlock fix; see
+# [patch.crates-io] below and DESIGN.md section 3.
+gpui = { package = "gpui-ce", version = "=0.3.0", features = ["custom-gpu"] }
+gpui_platform = { package = "gpui_ce_platform", version = "=0.3.0", features = ["macos-wgpu"] }
+gpui_wgpu = { package = "gpui_ce_wgpu", version = "=0.3.0", features = ["custom-gpu"] }
+gpui-component = { package = "gpui_ce_components", version = "=0.3.0" }
 # Must match the wgpu that gpui_ce_wgpu links so the device can be shared.
 wgpu = "29.0.4"
 pollster = "0.4"
@@ -44,3 +46,6 @@ debug = false
 
 [profile.release]
 debug = "line-tables-only"
+
+[patch.crates-io]
+gpui_ce_macos = { path = "third_party/gpui_ce_macos" }

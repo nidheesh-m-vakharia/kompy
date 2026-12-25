@@ -35,7 +35,7 @@ fn transport_button(id: &str, icon: &str) -> gpui::Stateful<gpui::Div> {
         .justify_center()
         .rounded_md()
         .cursor_pointer()
-        .hover_style(|d| d.bg(theme::gray(4)))
+        .hover(|d| d.bg(theme::gray(4)))
         .child(theme::icon(icon, 14.0, theme::gray(12)))
 }
 
@@ -121,7 +121,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                 .when(edge == TrimEdge::Start, |d| d.left_0().rounded_l_md())
                 .when(edge == TrimEdge::End, |d| d.right_0().rounded_r_md())
                 .cursor_ew_resize()
-                .hover_style(|d| d.bg(theme::gray(9)))
+                .hover(|d| d.bg(theme::gray(9)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {

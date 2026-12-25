@@ -15,7 +15,7 @@ fn button(id: &str, icon: &str, active: bool) -> gpui::Stateful<gpui::Div> {
         .rounded_md()
         .cursor_pointer()
         .when(active, |d| d.bg(theme::gray(5)))
-        .when(!active, |d| d.hover_style(|d| d.bg(theme::gray(4))))
+        .when(!active, |d| d.hover(|d| d.bg(theme::gray(4))))
         .child(theme::icon(icon, 16.0, if active { theme::gray(12) } else { theme::gray(11) }))
 }
 
