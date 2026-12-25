@@ -160,3 +160,16 @@ fn contact_sheet_labels_every_cell() {
         assert!(lit > 50, "row {row} labels missing ({lit} lit pixels)");
     }
 }
+
+#[test]
+fn hidden_text_is_not_low_contrast() {
+    let Some((render, mut s)) = setup(10) else { return };
+    add(&mut s, "solid", "night", &[("color", Value::Vec4([0.02, 0.02, 0.02, 1.0]))], &[]);
+    // Big enough that glyph cores are measured from the rendered pixels.
+    add(&mut s, "text", "title", &[("text", Value::String("HI".into())), ("font_size", Value::Number(110.0)), ("color", Value::Vec4([0.9, 0.9, 0.9, 1.0]))], &[]);
+    // A wipe mask closed for the whole range: the title is never shown.
+    add(&mut s, "rect_mask", "wipe", &[("dimensions", Value::Vec2([0.0, 160.0])), ("feather", Value::Number(20.0)), ("expansion", Value::Number(-10.0))], &[]);
+    add(&mut s, "merge", "m", &[], &[("background", "night"), ("foreground", "title"), ("mask", "wipe")]);
+    let r = check(&render, &s, "m");
+    assert!(!r.issues.iter().any(|i| i.kind == "low_contrast"), "masked-out text is not a contrast problem: {:?}", kinds(&r));
+}
