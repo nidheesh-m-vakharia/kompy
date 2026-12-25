@@ -38,7 +38,8 @@ fn rgb(values: &BTreeMap<String, Value>, name: &str) -> Vec3 {
 impl Renderer {
     fn resolved(&self, node: &Node, frame: i64) -> Result<BTreeMap<String, Value>> {
         let kind = self.kinds.get(&node.kind).ok_or_else(|| anyhow!("unknown node kind {:?}", node.kind))?;
-        Ok(kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, frame as f64).unwrap_or(p.default.clone()))).collect())
+        let t = frame as f64 + self.time_offset;
+        Ok(kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, t).unwrap_or(p.default.clone()))).collect())
     }
 
     /// The scene produced by a Mesh 3D / Light 3D chain ending at `id`, and

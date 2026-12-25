@@ -90,11 +90,16 @@ pub struct Renderer {
     tick: u64,
     /// Incremented on every cache access, for LRU order within a render.
     clock: u64,
+    /// Fraction of a frame added to animated params (motion blur samples).
+    time_offset: f64,
+    accum_pipelines: HashMap<Precision, wgpu::ComputePipeline>,
     pub stats: RenderStats,
 }
 
 #[path = "host.rs"]
 mod host;
+#[path = "motion.rs"]
+mod motion;
 #[path = "scene3d.rs"]
 mod scene3d;
 
@@ -130,6 +135,8 @@ impl Renderer {
             project_fps: 30.0,
             tick: 0,
             clock: 0,
+            time_offset: 0.0,
+            accum_pipelines: HashMap::new(),
             stats: RenderStats::default(),
         })
     }
@@ -233,7 +240,9 @@ impl Renderer {
         visiting.pop();
 
         let kind = &self.kinds[&node.kind];
-        let frame = req.frame as f64;
+        // Sub-frame time for motion blur; 0 for plain renders.
+        let frame = req.frame as f64 + self.time_offset;
+        let uses_frame = kind.uses_frame();
         let mut values: BTreeMap<String, Value> =
             kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, frame).unwrap_or(p.default.clone()))).collect();
         // `follow` ("character:point") pins the translate to a character's
@@ -264,6 +273,9 @@ impl Renderer {
             r.signature.hash(&mut hasher);
         }
         (w, h, precision as u8).hash(&mut hasher);
+        if uses_frame {
+            frame.to_bits().hash(&mut hasher);
+        }
         if let Some(h) = &host {
             h.sig.hash(&mut hasher);
         }

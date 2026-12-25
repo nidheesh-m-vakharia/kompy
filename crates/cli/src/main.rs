@@ -1,6 +1,7 @@
 //! Headless Kompy: render frames, export, and the MCP agent bridge.
 
 mod bench;
+mod look;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +21,11 @@ const USAGE: &str = "usage:
   kompy mcp [--project <dir>]             (stdio bridge to the running Kompy app's agent socket)
   kompy mcp --headless <project-dir>      (MCP server over stdio without the app; creates the project if missing)
   kompy demo <project-dir> --image <file> (writes a sample image -> blur -> merge project)
-  kompy bench                             (measures render latency and playback on this machine)";
+  kompy bench                             (measures render latency and playback on this machine)
+  kompy contact-sheet <project-dir> [--node N] [--start T] [--end T] [--step F] [--columns C] [--thumb-width W] -o <sheet.png>
+  kompy check <project-dir> [--node N] [--start T] [--end T] [--json]
+  kompy analyze-reference <video> [--cut-threshold 0.4]
+  (times: 42 = frame, 1.5s = seconds, 3:2 = bar:beat, @name = marker)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,6 +36,9 @@ fn main() -> Result<()> {
         Some("mcp") => mcp(&args[1..]),
         Some("demo") => demo(&args[1..]),
         Some("bench") => bench::run(),
+        Some("contact-sheet") => look::contact_sheet(&args[1..]),
+        Some("check") => look::check(&args[1..]),
+        Some("analyze-reference") => look::analyze_reference(&args[1..]),
         _ => bail!("{USAGE}"),
     }
 }

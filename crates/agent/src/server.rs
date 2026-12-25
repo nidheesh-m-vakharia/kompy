@@ -194,12 +194,35 @@ pub struct RenderArg {
     pub node: Option<String>,
     #[serde(default)]
     pub frame: Option<i64>,
-    /// Resolution scale; defaults to fit within 1024 px.
+    /// Alternatives to `frame`: seconds, "bar:beat" at the project tempo, or a marker name.
+    #[serde(default)]
+    pub time: Option<f64>,
+    #[serde(default)]
+    pub bars_beats: Option<String>,
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// Resolution scale; defaults to fit within 1024 px (1.0 when `region` is set).
     #[serde(default)]
     pub scale: Option<f32>,
     /// Layout to render ("base", or a name from list_layouts); defaults to the active one.
     #[serde(default)]
     pub layout: Option<String>,
+    /// Only this rectangle (project pixels, top-left origin), rendered at
+    /// `scale` (default 1.0 = full resolution) to check edges and small text.
+    #[serde(default)]
+    pub region: Option<crate::frames::Region>,
+    /// Apply the project's motion blur (default true).
+    #[serde(default)]
+    pub motion_blur: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct ReferenceArg {
+    /// Path to the reference video (inside the project or an approved path).
+    pub file: String,
+    /// Histogram distance (0..1) counted as a cut; default 0.4.
+    #[serde(default)]
+    pub cut_threshold: Option<f32>,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -689,7 +712,7 @@ impl KompyServer {
         }
     }
 
-    #[tool(description = "Render a frame of any node and return it as a PNG image, so you can see the result. Defaults: the viewer's node, frame 0, scaled to fit 1024 px.")]
+    #[tool(description = "Render a frame of any node and return it as a PNG image, so you can see the result. The same time always gives the same picture. Give the time as frame, time (seconds), bars_beats (\"bar:beat\") or marker. Set region {x, y, w, h} (project pixels) to inspect edges or small text at full resolution. Defaults: the viewer's node, frame 0, scaled to fit 1024 px, with the project's motion blur.")]
     async fn render_frame(&self, Parameters(a): Parameters<RenderArg>) -> ToolResult {
         let node = match self.resolve_node(a.node.as_deref()) {
             Ok(n) => n,
@@ -704,28 +727,110 @@ impl KompyServer {
             };
             (Arc::new(project), s.dir().map(|d| d.to_path_buf()))
         };
-        let frame = a.frame.unwrap_or(0);
-        if frame < 0 || frame >= project.settings.duration as i64 {
-            return fail(format!("frame {frame} is outside the project (0..{})", project.settings.duration));
-        }
+        let spec = crate::frames::TimeSpec { frame: a.frame, time: a.time, bars_beats: a.bars_beats, marker: a.marker };
+        let frame = match spec.resolve(&project, 0) {
+            Ok(f) => f,
+            Err(e) => return fail(e),
+        };
         let longest = project.settings.width.max(project.settings.height) as f32;
-        let scale = a.scale.unwrap_or((1024.0 / longest).min(1.0)).clamp(0.01, 1.0);
+        let default_scale = if a.region.is_some() { 1.0 } else { (1024.0 / longest).min(1.0) };
+        let scale = a.scale.unwrap_or(default_scale).clamp(0.01, 4.0);
         let render = self.render.clone();
-        let job = RenderJob { project, dir, node: node.clone(), frame, scale, encoding: FrameEncoding::SrgbStraight };
+        let job = RenderJob {
+            project: project.clone(),
+            dir,
+            node: node.clone(),
+            frame,
+            scale,
+            encoding: FrameEncoding::SrgbStraight,
+            motion_blur: a.motion_blur.unwrap_or(true),
+        };
         let pixels = match tokio::task::spawn_blocking(move || render(job)).await {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => return fail(format!("render of {node} at frame {frame} failed: {e:#}")),
             Err(e) => return fail(format!("render task failed: {e}")),
+        };
+        let pixels = match a.region {
+            Some(r) => match crate::frames::crop(&pixels, &project, r, scale) {
+                Ok(p) => p,
+                Err(e) => return fail(e),
+            },
+            None => pixels,
         };
         let mut png = Vec::new();
         if let Err(e) = pixels.to_rgba8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png) {
             return fail(format!("PNG encoding failed: {e}"));
         }
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let tc = crate::frames::timecode(&project, frame);
         Ok(CallToolResult::success(vec![
-            ContentBlock::text(format!("node {node}, frame {frame}, {}x{} (scale {scale:.3})", pixels.width, pixels.height)),
+            ContentBlock::text(format!("node {node}, frame {frame} ({tc}), {}x{} (scale {scale:.3})", pixels.width, pixels.height)),
             ContentBlock::image(b64, "image/png"),
         ]))
+    }
+
+    #[tool(description = "A contact sheet: thumbnails over a time range in one PNG grid, each labeled with its timecode and frame. The fastest way to 'watch' a stretch of the film. start/end take frame, time, bars_beats or marker; step defaults to about 24 cells.")]
+    async fn contact_sheet(&self, Parameters(a): Parameters<crate::frames::SheetArg>) -> ToolResult {
+        let node = match self.resolve_node(a.node.as_deref()) {
+            Ok(n) => n,
+            Err(e) => return fail(e),
+        };
+        let (project, dir) = {
+            let s = self.session.lock();
+            (Arc::new(s.project().clone()), s.dir().map(|d| d.to_path_buf()))
+        };
+        let render = self.render.clone();
+        let n2 = node.clone();
+        let sheet = match tokio::task::spawn_blocking(move || crate::frames::contact_sheet(&render, project, dir, &n2, &a)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return fail(format!("contact sheet of {node} failed: {e:#}")),
+            Err(e) => return fail(format!("render task failed: {e}")),
+        };
+        let mut png = Vec::new();
+        if let Err(e) = sheet.image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png) {
+            return fail(format!("PNG encoding failed: {e}"));
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(format!("node {node}, {} cells, frames {:?}", sheet.frames.len(), sheet.frames)),
+            ContentBlock::image(b64, "image/png"),
+        ]))
+    }
+
+    #[tool(description = "Check the film and get a report to act on: blank and frozen frames, unsafe flashing (WCAG 2.3.1), abrupt changes, boredom, text cropped or overlapping, low text contrast, style-lock violations, and how far keys are from markers (ms). Each issue has a time, an element, a message and a fix. All thresholds are optional arguments.")]
+    async fn check(&self, Parameters(a): Parameters<crate::check::CheckOptions>) -> ToolResult {
+        let node = match self.resolve_node(a.node.as_deref()) {
+            Ok(n) => n,
+            Err(e) => return fail(e),
+        };
+        let (project, dir) = {
+            let s = self.session.lock();
+            (Arc::new(s.project().clone()), s.dir().map(|d| d.to_path_buf()))
+        };
+        let render = self.render.clone();
+        let n2 = node.clone();
+        match tokio::task::spawn_blocking(move || crate::check::run(&render, project, dir, &n2, a)).await {
+            Ok(Ok(report)) => ok_json(serde_json::to_value(report).unwrap()),
+            Ok(Err(e)) => fail(format!("check of {node} failed: {e:#}")),
+            Err(e) => fail(format!("check task failed: {e}")),
+        }
+    }
+
+    #[tool(description = "Study a reference video: shot boundaries and lengths, average and median shot length, cuts per 10 s (pacing), palette per shot, brightness, saturation, and push-in/pull-out estimates.")]
+    async fn analyze_reference(&self, Parameters(a): Parameters<ReferenceArg>) -> ToolResult {
+        let path = {
+            let s = self.session.lock();
+            match PathPolicy::new(s.dir()).check(&a.file) {
+                Ok(p) => p,
+                Err(e) => return fail(e),
+            }
+        };
+        let threshold = a.cut_threshold.unwrap_or(0.4).clamp(0.05, 0.95);
+        match tokio::task::spawn_blocking(move || kompy_media::analysis::analyze_reference(&path, threshold)).await {
+            Ok(Ok(r)) => ok_json(serde_json::to_value(r).unwrap()),
+            Ok(Err(e)) => fail(format!("{e:#}")),
+            Err(e) => fail(format!("analysis task failed: {e}")),
+        }
     }
 
     #[tool(description = "Start an export (video, image sequence, still or GIF). Settings are validated first; every invalid combination is reported with a fix and nothing starts. Returns a job id for export_status.")]

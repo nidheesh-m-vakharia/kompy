@@ -130,7 +130,7 @@ impl ExportManager {
             .name(format!("kompy-export-{id}"))
             .spawn(move || {
                 let mut frames = |frame: i64, scale: f32, encoding| {
-                    render(RenderJob { project: project.clone(), dir: dir.clone(), node: node.clone(), frame, scale, encoding })
+                    render(RenderJob { project: project.clone(), dir: dir.clone(), node: node.clone(), frame, scale, encoding, motion_blur: true })
                 };
                 if let Err(e) = encode::run(&resolved, format, &mut frames, &job) {
                     log::warn!("export {id} ended: {e:#}");
