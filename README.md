@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.svg" width="96" alt="Kompy logo"></p>
+<p align="center"><img src="assets/banner.png" alt="Kompy: a fast node compositor you and your agent edit together"></p>
 
 # Kompy
 
@@ -121,6 +121,10 @@ A project is a folder with a versioned, pretty-printed `project.json` that
 diffs cleanly in git: stable random ids, rational frame rates
 (`{"num": 24000, "den": 1001}`), media paths relative to the folder, schema
 migrations, atomic saves and autosave. `.cache/` is disposable.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

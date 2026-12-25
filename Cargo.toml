@@ -7,6 +7,7 @@ exclude = ["third_party"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/nidheesh-m-vakharia/kompy"
 
 [workspace.dependencies]
 # GPUI community edition 0.3.0 (crates.io), which the gpui_ce_components
