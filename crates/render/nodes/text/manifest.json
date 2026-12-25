@@ -1,0 +1,18 @@
+{
+  "kind": "text",
+  "label": "Text",
+  "category": "Generate",
+  "doc": "A line or block of text. Position is the anchor (left, center or right of the first baseline) in pixels from the frame center.",
+  "source": "text",
+  "params": [
+    { "name": "text", "label": "Text", "type": "string", "default": "Text" },
+    { "name": "font", "label": "Font", "type": "string", "default": "", "doc": "Font family name; empty for the system sans-serif. Also accepts serif and monospace." },
+    { "name": "font_size", "label": "Size", "type": "float", "min": 1, "max": 2000, "default": 120 },
+    { "name": "color", "label": "Color", "type": "color", "default": [1, 1, 1, 1] },
+    { "name": "position", "label": "Position", "type": "point", "default": [0, 0] },
+    { "name": "align", "label": "Align", "type": "enum", "options": ["left", "center", "right"], "default": "center" },
+    { "name": "tracking", "label": "Tracking", "type": "float", "min": -200, "max": 1000, "default": 0, "doc": "Extra space between letters, in pixels." },
+    { "name": "line_height", "label": "Line height", "type": "float", "min": 0.5, "max": 5, "default": 1.2 }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["media"] }]
+}

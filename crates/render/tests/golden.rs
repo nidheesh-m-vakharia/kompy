@@ -162,11 +162,19 @@ fn effects_match_goldens() {
 #[test]
 fn every_kind_renders_with_defaults() {
     let mut c = ctx();
-    let kinds: Vec<_> = c.r.catalog().kinds().map(|k| (k.kind.clone(), k.inputs.iter().map(|p| p.name.clone()).collect::<Vec<_>>())).collect();
+    // Kinds that read a file (image, video, svg, image_sequence) need one to
+    // render; source_tests and render_tests cover them.
+    let needs_file = |k: &kompy_core::NodeKindSpec| {
+        k.params.iter().any(|p| matches!(p.ty, kompy_core::ParamType::File))
+    };
+    let kinds: Vec<_> = c
+        .r
+        .catalog()
+        .kinds()
+        .filter(|k| !needs_file(k))
+        .map(|k| (k.kind.clone(), k.inputs.iter().map(|p| p.name.clone()).collect::<Vec<_>>()))
+        .collect();
     for (kind, ports) in kinds {
-        if kind == "image" {
-            continue; // needs a file; covered by render_tests
-        }
         let id = format!("default_{kind}");
         let inputs: Vec<(&str, &str)> = ports.iter().filter(|p| *p != "mask").map(|p| (p.as_str(), "base")).collect();
         c.add(&id, &kind, &[], &inputs);

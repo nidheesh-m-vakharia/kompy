@@ -28,6 +28,28 @@ pub struct PassSpec {
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Image,
+    /// Text shaped and rasterized to a coverage texture on the CPU.
+    Text,
+    /// SVG rasterized with resvg at output resolution.
+    Svg,
+    /// Vector shape: SDF primitives, or a path flattened to segments.
+    Shape,
+    /// Rectangle/ellipse mask (SDF in the shader), chainable via `mask`.
+    Mask,
+    /// Bezier mask: path flattened to segments, chainable via `mask`.
+    BezierMask,
+    /// Video file decoded with ffmpeg.
+    Video,
+    /// Numbered still images (shot.%04d.png, shot.####.exr).
+    Sequence,
+}
+
+impl Source {
+    /// Kinds whose shader reads `SEG`, a storage buffer of line segments
+    /// `vec4(x0, y0, x1, y1)` in project pixels relative to the frame center.
+    pub fn uses_segments(self) -> bool {
+        matches!(self, Source::Shape | Source::BezierMask)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,11 +71,26 @@ pub const MASK_PORT: &str = "mask";
 pub const MIX_PARAM: &str = "mix";
 
 /// Extra uniform fields the host fills for a `source` kind.
-fn source_fields(source: Option<Source>) -> &'static [&'static str] {
+fn source_fields(source: Option<Source>) -> &'static [(&'static str, FieldTy)] {
     match source {
-        Some(Source::Image) => &["media_is_linear"],
+        Some(Source::Image | Source::Sequence) => &[("media_is_linear", FieldTy::I32)],
+        // Texture pixel that lands on `position` (text alignment anchor).
+        Some(Source::Text) => &[("anchor", FieldTy::Vec2)],
+        Some(Source::Svg) => &[],
+        Some(Source::Shape) => &[("seg_count", FieldTy::I32)],
+        Some(Source::Mask) => &[("chain", FieldTy::I32)],
+        Some(Source::BezierMask) => &[("seg_count", FieldTy::I32), ("chain", FieldTy::I32)],
+        // 0 = sRGB, 1 = BT.709, 2 = linear (resolved from the colorspace param).
+        Some(Source::Video) => &[("media_transfer", FieldTy::I32)],
         None => &[],
     }
+}
+
+/// A value for a host-filled uniform field, written as the field's type.
+#[derive(Clone, Copy, Debug)]
+pub enum Extra {
+    Num(f64),
+    Vec2([f32; 2]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +163,7 @@ impl Kind {
             });
         }
         for p in &m.spec.params {
-            if BUILTIN_FIELDS.iter().any(|(n, _)| *n == p.name) || source_fields(m.source).contains(&p.name.as_str()) {
+            if BUILTIN_FIELDS.iter().any(|(n, _)| *n == p.name) || source_fields(m.source).iter().any(|(n, _)| *n == p.name) {
                 bail!("param {:?} collides with a built-in uniform field; rename it", p.name);
             }
         }
@@ -151,8 +188,8 @@ impl Kind {
             };
             push(&p.name, ty);
         }
-        for n in source_fields(m.source) {
-            push(n, FieldTy::I32);
+        for (n, t) in source_fields(m.source) {
+            push(n, *t);
         }
         let uniform_size = offset.next_multiple_of(16);
         for (i, pass) in m.passes.iter().enumerate() {
@@ -215,16 +252,24 @@ impl Kind {
         writeln!(s, "@group(0) @binding(0) var out_tex: texture_storage_2d<{fmt}, write>;").unwrap();
         s.push_str("@group(0) @binding(1) var<uniform> P: Params;\n");
         s.push_str("@group(0) @binding(2) var samp: sampler;\n");
-        for (i, input) in self.texture_slots().iter().enumerate() {
+        let slots = self.texture_slots();
+        for (i, input) in slots.iter().enumerate() {
             writeln!(s, "@group(0) @binding({}) var in_{input}: texture_2d<f32>;", 3 + i).unwrap();
+        }
+        if self.uses_segments() {
+            writeln!(s, "@group(0) @binding({}) var<storage, read> SEG: array<vec4<f32>>;", 3 + slots.len()).unwrap();
         }
         s.push_str(HELPERS);
         s.push_str(&self.shader);
         s
     }
 
+    pub fn uses_segments(&self) -> bool {
+        self.source.is_some_and(Source::uses_segments)
+    }
+
     /// Packs the params uniform for resolved values.
-    pub fn pack(&self, size: [f32; 2], scale: f32, frame: f32, values: &BTreeMap<String, Value>, extra: &[(&str, i32)]) -> Vec<u8> {
+    pub fn pack(&self, size: [f32; 2], scale: f32, frame: f32, values: &BTreeMap<String, Value>, extra: &[(&str, Extra)]) -> Vec<u8> {
         let mut buf = vec![0u8; self.uniform_size];
         let put = |buf: &mut Vec<u8>, off: usize, xs: &[f32]| {
             for (i, x) in xs.iter().enumerate() {
@@ -238,7 +283,13 @@ impl Kind {
                 "frame" => put(&mut buf, f.offset, &[frame]),
                 name => {
                     if let Some((_, v)) = extra.iter().find(|(n, _)| *n == name) {
-                        buf[f.offset..f.offset + 4].copy_from_slice(&v.to_le_bytes());
+                        match (f.ty, v) {
+                            (FieldTy::I32, Extra::Num(x)) => {
+                                buf[f.offset..f.offset + 4].copy_from_slice(&(*x as i32).to_le_bytes())
+                            }
+                            (_, Extra::Num(x)) => put(&mut buf, f.offset, &[*x as f32]),
+                            (_, Extra::Vec2(p)) => put(&mut buf, f.offset, p),
+                        }
                         continue;
                     }
                     let spec = self.spec.param(name).expect("fields come from params");
@@ -315,6 +366,10 @@ pub fn load_kinds() -> Result<BTreeMap<String, Kind>> {
         }
         for p in &m.spec.params {
             p.ty.check(&p.default).map_err(|e| anyhow::anyhow!("nodes/{folder}: default for {:?} {e}", p.name))?;
+            let reserved = BUILTIN_FIELDS.iter().map(|(n, _)| *n).chain(source_fields(m.source).iter().map(|(n, _)| *n));
+            if reserved.clone().any(|n| n == p.name) {
+                bail!("nodes/{folder}: param name {:?} is reserved by the generated header", p.name);
+            }
         }
         let kind = Kind::new(m, shader).with_context(|| format!("nodes/{folder}"))?;
         kinds.insert(folder.to_string(), kind);

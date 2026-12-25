@@ -1,0 +1,270 @@
+//! Video decode through an `ffmpeg` child process.
+//!
+//! Frames stream as raw `rgba64le` over a pipe (no temp files). Sequential
+//! reads are cheap; a jump backwards or far forwards restarts ffmpeg with an
+//! input seek near the target. Recently decoded frames are kept in a small
+//! cache so scrubbing back and forth over a few frames does not re-decode.
+
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::still::Pixels;
+
+/// The ffmpeg binary: `KOMPY_FFMPEG`, else `ffmpeg` on PATH.
+pub fn ffmpeg_bin() -> String {
+    std::env::var("KOMPY_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+}
+
+/// The ffprobe binary: `KOMPY_FFPROBE`, else `ffprobe` on PATH.
+pub fn ffprobe_bin() -> String {
+    std::env::var("KOMPY_FFPROBE").unwrap_or_else(|_| "ffprobe".into())
+}
+
+/// File extensions Kompy treats as video.
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi", "mxf", "mpg", "mpeg", "ts"];
+
+pub fn is_video(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Stream facts from ffprobe. `width`/`height` are after rotation (ffmpeg
+/// auto-rotates when decoding).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoInfo {
+    pub width: u32,
+    pub height: u32,
+    /// Frame rate as a rational (num, den).
+    pub fps: (i64, i64),
+    /// Number of frames (from the container, or duration * fps).
+    pub frames: u64,
+    pub duration: f64,
+    pub rotation: i32,
+    pub has_audio: bool,
+    /// Color transfer tag, if the file has one (e.g. "bt709", "smpte2084").
+    pub transfer: Option<String>,
+}
+
+impl VideoInfo {
+    pub fn fps_f64(&self) -> f64 {
+        self.fps.0 as f64 / self.fps.1.max(1) as f64
+    }
+}
+
+fn parse_rational(s: &str) -> Option<(i64, i64)> {
+    let (a, b) = s.split_once('/')?;
+    let (a, b) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    (a > 0 && b > 0).then_some((a, b))
+}
+
+pub fn probe(path: &Path) -> Result<VideoInfo> {
+    let out = Command::new(ffprobe_bin())
+        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
+        .arg(path)
+        .output()
+        .with_context(|| format!("running {} (is FFmpeg installed?)", ffprobe_bin()))?;
+    if !out.status.success() {
+        bail!("ffprobe could not read {}: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).context("parsing ffprobe output")?;
+    let streams = json["streams"].as_array().cloned().unwrap_or_default();
+    let video = streams
+        .iter()
+        .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"].as_i64() != Some(1))
+        .ok_or_else(|| anyhow!("{} has no video stream", path.display()))?;
+    let has_audio = streams.iter().any(|s| s["codec_type"] == "audio");
+    let w = video["width"].as_u64().unwrap_or(0) as u32;
+    let h = video["height"].as_u64().unwrap_or(0) as u32;
+    let fps = video["avg_frame_rate"]
+        .as_str()
+        .and_then(parse_rational)
+        .or_else(|| video["r_frame_rate"].as_str().and_then(parse_rational))
+        .unwrap_or((30, 1));
+    let duration = video["duration"]
+        .as_str()
+        .or_else(|| json["format"]["duration"].as_str())
+        .and_then(|d| d.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let frames = video["nb_frames"]
+        .as_str()
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| (duration * fps.0 as f64 / fps.1 as f64).round().max(1.0) as u64);
+    let mut rotation = video["tags"]["rotate"].as_str().and_then(|r| r.parse::<i32>().ok()).unwrap_or(0);
+    if let Some(side) = video["side_data_list"].as_array() {
+        for sd in side {
+            if let Some(r) = sd["rotation"].as_i64() {
+                rotation = r as i32;
+            }
+        }
+    }
+    let quarter = rotation.rem_euclid(180) == 90;
+    Ok(VideoInfo {
+        width: if quarter { h } else { w },
+        height: if quarter { w } else { h },
+        fps,
+        frames,
+        duration,
+        rotation,
+        has_audio,
+        transfer: video["color_transfer"].as_str().map(String::from),
+    })
+}
+
+struct Process {
+    child: Child,
+    stdout: ChildStdout,
+    /// Index of the next frame the pipe will deliver.
+    next: u64,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Decodes frames of one video file by index.
+pub struct VideoDecoder {
+    path: PathBuf,
+    pub info: VideoInfo,
+    process: Option<Process>,
+    cache: VecDeque<(u64, std::sync::Arc<Pixels>)>,
+    cache_cap: usize,
+    hwaccel: bool,
+}
+
+/// Restart ffmpeg instead of reading forward when the target is further
+/// ahead than this many frames.
+const MAX_SKIP: u64 = 48;
+
+impl VideoDecoder {
+    pub fn open(path: &Path) -> Result<Self> {
+        let info = probe(path)?;
+        if info.width == 0 || info.height == 0 {
+            bail!("{} reports a {}x{} video stream", path.display(), info.width, info.height);
+        }
+        Ok(Self { path: path.to_path_buf(), info, process: None, cache: VecDeque::new(), cache_cap: 8, hwaccel: cfg!(target_os = "macos") })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Straight RGBA in the file's encoding (not linearized), values 0..1.
+    pub fn frame(&mut self, index: u64) -> Result<std::sync::Arc<Pixels>> {
+        let index = index.min(self.info.frames.saturating_sub(1));
+        if let Some(i) = self.cache.iter().position(|(n, _)| *n == index) {
+            let entry = self.cache.remove(i).unwrap();
+            let px = entry.1.clone();
+            self.cache.push_back(entry);
+            return Ok(px);
+        }
+        let px = match self.read(index) {
+            Ok(p) => p,
+            // Hardware decode can fail on some streams: retry in software.
+            Err(_) if self.hwaccel => {
+                self.hwaccel = false;
+                self.process = None;
+                self.read(index)?
+            }
+            Err(e) => return Err(e),
+        };
+        let px = std::sync::Arc::new(px);
+        self.cache.push_back((index, px.clone()));
+        while self.cache.len() > self.cache_cap {
+            self.cache.pop_front();
+        }
+        Ok(px)
+    }
+
+    fn read(&mut self, index: u64) -> Result<Pixels> {
+        let restart = match &self.process {
+            Some(p) => index < p.next || index > p.next + MAX_SKIP,
+            None => true,
+        };
+        if restart {
+            self.process = Some(self.spawn(index)?);
+        }
+        let (w, h) = (self.info.width, self.info.height);
+        let frame_bytes = (w * h * 8) as usize;
+        let mut buf = vec![0u8; frame_bytes];
+        loop {
+            let p = self.process.as_mut().unwrap();
+            if let Err(e) = p.stdout.read_exact(&mut buf) {
+                self.process = None;
+                bail!(
+                    "decoding frame {index} of {}: ffmpeg stopped early ({e}); the file may be shorter than its {} reported frames",
+                    self.path.display(),
+                    self.info.frames
+                );
+            }
+            let n = p.next;
+            p.next += 1;
+            if n == index {
+                break;
+            }
+        }
+        let data = buf.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0).collect();
+        Ok(Pixels { width: w, height: h, data })
+    }
+
+    fn spawn(&self, index: u64) -> Result<Process> {
+        // Seek a little before the target by time, then count frames from
+        // the first one ffmpeg delivers. `-ss` before `-i` is frame-accurate
+        // in current ffmpeg (it decodes from the keyframe and drops).
+        let fps = self.info.fps_f64();
+        let start = index;
+        let t = start as f64 / fps;
+        let mut cmd = Command::new(ffmpeg_bin());
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+        if self.hwaccel {
+            cmd.args(["-hwaccel", "videotoolbox"]);
+        }
+        if start > 0 {
+            // Half a frame early so rounding never skips the target.
+            cmd.args(["-ss", &format!("{:.6}", (t - 0.5 / fps).max(0.0))]);
+        }
+        cmd.arg("-i").arg(&self.path);
+        cmd.args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            "scale=in_range=auto:out_range=full:in_color_matrix=auto,format=rgba64le",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-",
+        ]);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = cmd.spawn().with_context(|| format!("running {} (is FFmpeg installed?)", ffmpeg_bin()))?;
+        let stdout = child.stdout.take().unwrap();
+        Ok(Process { child, stdout, next: start })
+    }
+}
+
+/// Expands an image-sequence pattern for one frame number. Supports printf
+/// style (`shot.%04d.png`, `%d`) and hashes (`shot.####.exr`).
+pub fn sequence_path(pattern: &str, frame: i64) -> Result<String> {
+    if let Some(i) = pattern.find('%') {
+        let rest = &pattern[i + 1..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let after = &rest[digits.len()..];
+        if !after.starts_with('d') {
+            bail!("sequence pattern {pattern:?}: expected %d or %0Nd");
+        }
+        let width: usize = digits.trim_start_matches('0').parse().unwrap_or(0);
+        return Ok(format!("{}{:0width$}{}", &pattern[..i], frame, &after[1..], width = width));
+    }
+    if let Some(i) = pattern.find('#') {
+        let n = pattern[i..].chars().take_while(|c| *c == '#').count();
+        return Ok(format!("{}{:0n$}{}", &pattern[..i], frame, &pattern[i + n..], n = n));
+    }
+    bail!("sequence pattern {pattern:?} has no frame number; use shot.%04d.png or shot.####.png")
+}

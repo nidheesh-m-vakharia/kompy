@@ -48,7 +48,13 @@ pub fn ricon(name: &str) -> gpui_component::Icon {
 pub fn kind_icon(kind: &str) -> &'static str {
     match kind {
         "image" => "image",
+        "image_sequence" => "film",
         "video" => "video",
+        "svg" | "shape" | "gradient" => "swatch",
+        "transform" => "arrows_expand",
+        "levels" | "curves" | "exposure" | "hue_saturation" | "invert" | "chroma_key" | "shuffle" | "premultiply" | "unpremultiply" | "matte" => "swatch",
+        "noise" | "distort" => "wand",
+        "drop_shadow" => "layers",
         "solid" => "solid",
         "text" => "text",
         "blur" | "glow" | "sharpen" => "droplets",

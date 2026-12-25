@@ -1,0 +1,14 @@
+{
+  "kind": "video",
+  "label": "Video",
+  "category": "Input",
+  "doc": "A video file decoded with FFmpeg (hardware-accelerated when available). The layer's time range offset sets which project frame shows source frame 0; differing frame rates map to the nearest source frame. Audio is not used yet.",
+  "source": "video",
+  "params": [
+    { "name": "file", "label": "File", "type": "file", "default": "" },
+    { "name": "fit", "label": "Fit", "type": "enum", "options": ["fit", "fill", "stretch", "none"], "default": "fit" },
+    { "name": "colorspace", "label": "Color space", "type": "enum", "options": ["auto", "bt709", "srgb", "linear"], "default": "auto",
+      "doc": "Transfer of the decoded values. auto uses the file's tag, defaulting to BT.709." }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["media"] }]
+}

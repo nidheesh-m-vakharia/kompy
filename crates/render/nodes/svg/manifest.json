@@ -1,0 +1,14 @@
+{
+  "kind": "svg",
+  "label": "SVG",
+  "category": "Generate",
+  "doc": "An SVG file, rasterized at output resolution so it stays sharp at any size. Centered on Position (pixels from the frame center). SVG text elements are not drawn yet; convert text to outlines.",
+  "source": "svg",
+  "params": [
+    { "name": "file", "label": "File", "type": "file", "default": "" },
+    { "name": "fit", "label": "Fit", "type": "enum", "options": ["fit", "fill", "none"], "default": "fit", "doc": "fit: inside the frame; fill: cover the frame; none: the SVG's own size." },
+    { "name": "zoom", "label": "Scale", "type": "float", "min": 0.01, "max": 100, "default": 1 },
+    { "name": "position", "label": "Position", "type": "point", "default": [0, 0] }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["media"] }]
+}

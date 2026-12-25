@@ -1,0 +1,19 @@
+{
+  "kind": "ellipse_mask",
+  "label": "Ellipse Mask",
+  "category": "Mask",
+  "doc": "An ellipse mask (alpha = coverage). Feather softens the edge symmetrically (the edge itself is 50%); expansion grows or shrinks it. Chain masks through the Mask input with a combine mode. Position is in pixels from the frame center.",
+  "source": "mask",
+  "inputs": [{ "name": "mask", "label": "Mask (chain)" }],
+  "params": [
+    { "name": "position", "label": "Position", "type": "point", "default": [0, 0] },
+    { "name": "dimensions", "label": "Size", "type": "point", "default": [600, 600] },
+    { "name": "rotation", "label": "Rotation", "type": "float", "min": -36000, "max": 36000, "default": 0 },
+    { "name": "feather", "label": "Feather", "type": "float", "min": 0, "max": 2000, "default": 0 },
+    { "name": "expansion", "label": "Expansion", "type": "float", "min": -2000, "max": 2000, "default": 0 },
+    { "name": "invert", "label": "Invert", "type": "bool", "default": false },
+    { "name": "opacity", "label": "Opacity", "type": "float", "min": 0, "max": 1, "default": 1 },
+    { "name": "mode", "label": "Combine", "type": "enum", "options": ["add", "subtract", "intersect", "difference"], "default": "add" }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["mask"] }]
+}

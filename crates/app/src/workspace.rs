@@ -25,6 +25,13 @@ use crate::actions::*;
 use crate::render_worker::{Frame, RenderWorker, Request, Response};
 use crate::theme;
 
+/// What import learned about a file.
+pub enum Probe {
+    Image(u32, u32),
+    Video(kompy_media::video::VideoInfo),
+    Svg,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMode {
     Graph,
@@ -467,7 +474,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Import".into()),
+            prompt: Some("Import media".into()),
         });
         cx.spawn(async move |this, cx| {
             match rx.await {
@@ -483,50 +490,108 @@ impl Workspace {
         .detach();
     }
 
-    /// Adds an image node per file, as one undo step. Paths are stored
-    /// relative to the project folder. Importing into an empty project sets
-    /// the project size to the first image's size.
+    /// Imports media files (images, videos, SVGs) as nodes, one undo step.
+    /// Paths are stored relative to the project folder. Importing into an
+    /// empty project adopts the first file's size (and a video's frame rate
+    /// and length). Probing runs off the UI thread.
     pub fn import_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let (images, skipped): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| kompy_media::still::is_image(p));
-        if !skipped.is_empty() {
-            let names: Vec<_> = skipped.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect();
-            self.flash(
-                format!("Skipped {} (supported images: {})", names.join(", "), kompy_media::still::IMAGE_EXTENSIONS.join(", ")),
-                cx,
-            );
-        }
-        if images.is_empty() {
-            return;
-        }
+        let empty = self.project.nodes.is_empty();
+        let task = cx.background_executor().spawn(async move {
+            paths
+                .into_iter()
+                .map(|p| {
+                    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+                    let probe = if kompy_media::video::is_video(&p) {
+                        kompy_media::video::probe(&p).map(Probe::Video).map_err(|e| format!("{e:#}"))
+                    } else if ext == "svg" {
+                        Ok(Probe::Svg)
+                    } else if kompy_media::still::is_image(&p) {
+                        kompy_media::still::dimensions(&p).map(|(w, h)| Probe::Image(w, h)).map_err(|e| format!("{e:#}"))
+                    } else {
+                        Err("not a supported image, video or SVG file".to_string())
+                    };
+                    (p, probe)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let probed = task.await;
+            let _ = this.update(cx, |ws, cx| ws.finish_import(probed, empty, cx));
+        })
+        .detach();
+    }
+
+    fn finish_import(&mut self, probed: Vec<(PathBuf, Result<Probe, String>)>, was_empty: bool, cx: &mut Context<Self>) {
         let dir = self.dir();
         let mut commands = Vec::new();
-        if self.project.nodes.is_empty()
-            && let Ok((w, h)) = kompy_media::still::dimensions(&images[0])
-        {
-            let mut settings = self.project.settings.clone();
-            settings.width = w;
-            settings.height = h;
-            commands.push(Command::SetSettings { settings });
-        }
+        let mut errors = Vec::new();
+        let mut settings = self.project.settings.clone();
+        let mut adopted = !was_empty || !self.project.nodes.is_empty();
         let x0 = self.project.nodes.values().map(|n| n.position[0]).fold(f32::NEG_INFINITY, f32::max);
         let x0 = if x0.is_finite() { x0 + 220.0 } else { 0.0 };
-        for (i, path) in images.iter().enumerate() {
+        let mut i = 0;
+        for (path, probe) in probed {
+            let probe = match probe {
+                Ok(p) => p,
+                Err(e) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    errors.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
             let stored = match &dir {
-                Some(d) => kompy_core::file::relative_to(path, d),
+                Some(d) => kompy_core::file::relative_to(&path, d),
                 None => path.clone(),
             };
+            let kind = match &probe {
+                Probe::Image(w, h) => {
+                    if !adopted {
+                        (settings.width, settings.height) = (*w, *h);
+                        adopted = true;
+                    }
+                    "image"
+                }
+                Probe::Video(info) => {
+                    if !adopted {
+                        (settings.width, settings.height) = (info.width, info.height);
+                        settings.frame_rate = kompy_core::Rational::new(info.fps.0, info.fps.1);
+                        settings.duration = (info.frames as u32).max(1);
+                        adopted = true;
+                    }
+                    "video"
+                }
+                Probe::Svg => "svg",
+            };
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string());
+            let id = kompy_core::new_id("n");
             commands.push(Command::AddNode {
-                kind: "image".into(),
-                id: None,
+                kind: kind.into(),
+                id: Some(id.clone()),
                 name: name.filter(|n| !self.project.nodes.values().any(|x| x.name == *n)),
                 position: Some([x0 + i as f32 * 200.0, 0.0]),
                 params: [("file".to_string(), Param::Static(Value::String(stored.to_string_lossy().into())))].into(),
                 inputs: Default::default(),
             });
+            if let Probe::Video(info) = &probe {
+                // The layer bar shows the clip's length (in project frames).
+                let fps_ratio = settings.frame_rate.as_f64() / info.fps_f64().max(1e-6);
+                let end = ((info.frames as f64) * fps_ratio).round().max(1.0) as i64;
+                commands.push(Command::SetTimeRange { node: id, time: Some(kompy_core::TimeRange { start: 0, end, offset: 0 }) });
+            }
+            i += 1;
+        }
+        if settings != self.project.settings {
+            commands.insert(0, Command::SetSettings { settings });
+        }
+        if !errors.is_empty() {
+            self.flash(format!("Could not import: {}", errors.join("; ")), cx);
+        }
+        let count = i;
+        if count == 0 {
+            return;
         }
         if let Some(created) = self.apply(Command::Batch { commands }, None, cx) {
-            self.flash(format!("Imported {} image(s)", created.len()), cx);
+            self.flash(format!("Imported {count} file(s)"), cx);
             self.selection = created.into_iter().collect();
             self.fit_pending = true;
             self.request_render();

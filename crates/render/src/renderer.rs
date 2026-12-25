@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use anyhow::{Context, Result, anyhow, bail};
-use kompy_core::{Catalog, Node, Precision, Project, Value};
+use anyhow::{Result, anyhow, bail};
+use kompy_core::{Catalog, Precision, Project, Value};
 use kompy_media::Pixels;
 use wgpu::util::DeviceExt;
 
 use crate::Gpu;
-use crate::kinds::{Kind, Source, catalog_of, load_kinds};
+use crate::kinds::{Kind, catalog_of, load_kinds};
 
 /// A GPU image: linear light, premultiplied alpha.
 pub struct Tex {
@@ -80,9 +80,15 @@ pub struct Renderer {
     cache_budget: u64,
     pool: Vec<Tex>,
     media: HashMap<PathBuf, MediaEntry>,
+    host: host::HostCaches,
+    /// Frame rate of the project being rendered (for video time mapping).
+    project_fps: f64,
     tick: u64,
     pub stats: RenderStats,
 }
+
+#[path = "host.rs"]
+mod host;
 
 impl Renderer {
     pub fn new(gpu: Gpu) -> Result<Self> {
@@ -110,6 +116,8 @@ impl Renderer {
             cache_budget: 1 << 30,
             pool: Vec::new(),
             media: HashMap::new(),
+            host: Default::default(),
+            project_fps: 30.0,
             tick: 0,
             stats: RenderStats::default(),
         })
@@ -144,6 +152,7 @@ impl Renderer {
             .find(req.node)
             .ok_or_else(|| anyhow!("no node with id or name {:?}", req.node))?;
         self.tick += 1;
+        self.project_fps = req.project.settings.frame_rate.as_f64();
         self.stats = RenderStats::default();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let mut visiting = Vec::new();
@@ -201,8 +210,8 @@ impl Renderer {
         let values: BTreeMap<String, Value> =
             kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, frame).unwrap_or(p.default.clone()))).collect();
 
-        let media = match kind.source {
-            Some(Source::Image) => Some(self.load_image(req.dir, node, &values)?),
+        let host = match kind.source {
+            Some(source) => Some(self.prepare_source(source, req.dir, node, &values, req.frame, req.scale, (w, h))?),
             None => None,
         };
 
@@ -217,10 +226,8 @@ impl Renderer {
             r.signature.hash(&mut hasher);
         }
         (w, h, precision as u8).hash(&mut hasher);
-        if let Some((path, m)) = &media {
-            path.hash(&mut hasher);
-            self.media[path].modified.hash(&mut hasher);
-            m.linear.hash(&mut hasher);
+        if let Some(h) = &host {
+            h.sig.hash(&mut hasher);
         }
         let signature = hasher.finish();
 
@@ -234,10 +241,19 @@ impl Renderer {
         let kind_name = node.kind.clone();
         self.ensure_pipelines(&kind_name, precision)?;
         let kind = &self.kinds[&kind_name];
-        let extra: Vec<(&str, i32)> = match &media {
-            Some((_, m)) => vec![("media_is_linear", m.linear as i32)],
-            None => vec![],
-        };
+        let extra = host.as_ref().map(|h| h.extra.clone()).unwrap_or_default();
+        let seg_buf = kind.uses_segments().then(|| {
+            let segs = host.as_ref().map(|h| h.segments.as_slice()).unwrap_or(&[]);
+            let mut bytes: Vec<u8> = segs.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+            if bytes.is_empty() {
+                bytes = vec![0; 16];
+            }
+            self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("segments"),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        });
         let uniform = kind.pack([w as f32, h as f32], req.scale, frame as f32, &values, &extra);
         let ubuf = self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&kind_name),
@@ -264,7 +280,7 @@ impl Renderer {
                         return &r.tex.view;
                     }
                     if slot == "media" {
-                        return &media.as_ref().unwrap().1.tex.view;
+                        return host.as_ref().and_then(|h| h.tex.as_ref()).map_or(&self.dummy, |t| &t.view);
                     }
                     let n: usize = slot.strip_prefix("pass").unwrap().parse().unwrap();
                     &pass_outputs[n].view
@@ -277,6 +293,9 @@ impl Renderer {
             ];
             for (i, v) in views.iter().enumerate() {
                 entries.push(wgpu::BindGroupEntry { binding: 3 + i as u32, resource: wgpu::BindingResource::TextureView(v) });
+            }
+            if let Some(b) = &seg_buf {
+                entries.push(wgpu::BindGroupEntry { binding: 3 + views.len() as u32, resource: b.as_entire_binding() });
             }
             let bind_group =
                 self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
@@ -481,6 +500,18 @@ impl Renderer {
                 count: None,
             });
         }
+        if kind.uses_segments() {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 3 + kind.texture_slots().len() as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+        }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(kind_name), entries: &entries });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(kind_name),
@@ -514,27 +545,6 @@ impl Renderer {
         Ok(())
     }
 
-    fn load_image(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>) -> Result<(PathBuf, MediaInfo)> {
-        let file = values.get("file").and_then(|v| v.as_str()).unwrap_or("");
-        if file.is_empty() {
-            bail!("image node {} ({}) has no file set", node.id, node.name);
-        }
-        let path = resolve_media(dir, file);
-        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let fresh = self.media.get(&path).is_some_and(|m| m.modified == modified);
-        if !fresh {
-            let (pixels, transfer) = kompy_media::still::read_image(&path)
-                .with_context(|| format!("image node {} ({})", node.id, node.name))?;
-            let tex = self.upload(&pixels);
-            self.media.insert(
-                path.clone(),
-                MediaEntry { modified, tex: Arc::new(tex), linear: transfer == kompy_media::Transfer::Linear },
-            );
-        }
-        let m = &self.media[&path];
-        Ok((path, MediaInfo { tex: m.tex.clone(), linear: m.linear }))
-    }
-
     /// Uploads RGBA float pixels as an Rgba16Float texture.
     pub fn upload(&self, pixels: &Pixels) -> Tex {
         let halfs: Vec<u16> = pixels.data.iter().map(|v| half::f16::from_f32(*v).to_bits()).collect();
@@ -548,11 +558,6 @@ impl Renderer {
         let view = texture.create_view(&Default::default());
         Tex { texture, view, width: pixels.width, height: pixels.height }
     }
-}
-
-struct MediaInfo {
-    tex: Arc<Tex>,
-    linear: bool,
 }
 
 /// Media paths are stored relative to the project folder.
