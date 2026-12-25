@@ -15,8 +15,10 @@ use serde::Deserialize;
 use crate::{RenderFn, RenderJob};
 
 /// A point in time, given one way: a frame, seconds, bars and beats, or a
-/// marker name.
+/// marker name. Also accepted as a bare frame number or a shorthand string:
+/// `42` (frame), `"1.5s"` (seconds), `"3:2"` (bar:beat), `"@doc_lands"`.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(try_from = "TimeSpecInput")]
 pub struct TimeSpec {
     #[serde(default)]
     pub frame: Option<i64>,
@@ -31,7 +33,57 @@ pub struct TimeSpec {
     pub marker: Option<String>,
 }
 
+/// The accepted JSON forms of a [`TimeSpec`].
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum TimeSpecInput {
+    /// A frame number.
+    Frame(i64),
+    /// Shorthand: "1.5s" (seconds), "3:2" (bar:beat) or "@marker".
+    Short(String),
+    /// Exactly one of the fields.
+    Full {
+        #[serde(default)]
+        frame: Option<i64>,
+        #[serde(default)]
+        time: Option<f64>,
+        #[serde(default)]
+        bars_beats: Option<String>,
+        #[serde(default)]
+        marker: Option<String>,
+    },
+}
+
+impl TryFrom<TimeSpecInput> for TimeSpec {
+    type Error = String;
+
+    fn try_from(v: TimeSpecInput) -> Result<Self, String> {
+        Ok(match v {
+            TimeSpecInput::Frame(f) => TimeSpec { frame: Some(f), ..Default::default() },
+            TimeSpecInput::Short(s) => TimeSpec::parse(&s)?,
+            TimeSpecInput::Full { frame, time, bars_beats, marker } => TimeSpec { frame, time, bars_beats, marker },
+        })
+    }
+}
+
 impl TimeSpec {
+    /// Parses the shorthand: `42`, `1.5s`, `3:2` or `@marker`.
+    pub fn parse(s: &str) -> Result<TimeSpec, String> {
+        let s = s.trim();
+        let bad = || format!("{s:?} is not a time; use 42 (frame), 1.5s (seconds), 3:2 (bar:beat) or @marker");
+        let mut t = TimeSpec::default();
+        if let Some(m) = s.strip_prefix('@') {
+            t.marker = Some(m.to_string());
+        } else if s.contains(':') {
+            t.bars_beats = Some(s.to_string());
+        } else if let Some(secs) = s.strip_suffix('s') {
+            t.time = Some(secs.trim().parse().map_err(|_| bad())?);
+        } else {
+            t.frame = Some(s.parse().map_err(|_| bad())?);
+        }
+        Ok(t)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.frame.is_none() && self.time.is_none() && self.bars_beats.is_none() && self.marker.is_none()
     }
@@ -257,5 +309,26 @@ mod tests {
         assert_eq!((c.width, c.height), (20, 20));
         assert_eq!(c.pixel(0, 0)[0], 1.0);
         assert!(crop(&px, &p, Region { x: 95.0, y: 0.0, w: 10.0, h: 10.0 }, 2.0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod time_spec_tests {
+    use super::TimeSpec;
+
+    #[test]
+    fn accepts_numbers_shorthand_and_objects() {
+        let f: TimeSpec = serde_json::from_str("12").unwrap();
+        assert_eq!(f.frame, Some(12));
+        let s: TimeSpec = serde_json::from_str("\"1.5s\"").unwrap();
+        assert_eq!(s.time, Some(1.5));
+        let b: TimeSpec = serde_json::from_str("\"3:2\"").unwrap();
+        assert_eq!(b.bars_beats.as_deref(), Some("3:2"));
+        let m: TimeSpec = serde_json::from_str("\"@doc_lands\"").unwrap();
+        assert_eq!(m.marker.as_deref(), Some("doc_lands"));
+        let o: TimeSpec = serde_json::from_str("{\"time\": 2.0}").unwrap();
+        assert_eq!(o.time, Some(2.0));
+        let e = serde_json::from_str::<TimeSpec>("\"soon\"").unwrap_err().to_string();
+        assert!(e.contains("1.5s"), "{e}");
     }
 }

@@ -402,3 +402,16 @@ async fn audio_tools_add_edit_check_and_clean() {
     h.session.lock().undo(Actor::User);
     assert_eq!(h.session.lock().project().audio[1].file, "media/vo.wav", "clean-up is undoable");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_keyframes_accepts_spring_easing() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "s"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "transform", "id": "t", "inputs": {"source": "s"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_keyframes", json!({"node": "t", "param": "rotate", "keys": [{"frame": 0, "value": 0, "interp": "spring", "ease": [0.5, 0, 0, 0]}, {"frame": 10, "value": 90}]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_keyframes", json!({"node": "t", "param": "rotate", "keys": [{"frame": 0, "value": 0, "interp": "wobble"}]})).await;
+    assert!(is_err(&r) && text(&r).contains("spring"), "{}", text(&r));
+}

@@ -15,17 +15,7 @@ use kompy_render::{Gpu, Renderer};
 use crate::flag;
 
 pub fn time_spec(s: &str) -> Result<TimeSpec> {
-    let mut t = TimeSpec::default();
-    if let Some(m) = s.strip_prefix('@') {
-        t.marker = Some(m.to_string());
-    } else if s.contains(':') {
-        t.bars_beats = Some(s.to_string());
-    } else if let Some(secs) = s.strip_suffix('s') {
-        t.time = Some(secs.parse().with_context(|| format!("{s:?} is not a time; use 42, 1.5s, 3:2 or @marker"))?);
-    } else {
-        t.frame = Some(s.parse().with_context(|| format!("{s:?} is not a time; use 42, 1.5s, 3:2 or @marker"))?);
-    }
-    Ok(t)
+    TimeSpec::parse(s).map_err(|e| anyhow::anyhow!(e))
 }
 
 fn open(args: &[String]) -> Result<(PathBuf, Arc<kompy_core::Project>, kompy_agent::RenderFn, String)> {

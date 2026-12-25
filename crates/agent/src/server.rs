@@ -309,10 +309,11 @@ fn parse_value(v: Json, what: &str) -> Result<Value, String> {
 fn parse_interp(s: &Option<String>) -> Result<Option<Interp>, String> {
     match s.as_deref() {
         None => Ok(None),
-        Some("hold") => Ok(Some(Interp::Hold)),
-        Some("linear") => Ok(Some(Interp::Linear)),
-        Some("bezier") => Ok(Some(Interp::Bezier)),
-        Some(o) => Err(format!("interp {o:?} is invalid; use hold, linear or bezier")),
+        // Whatever core's Interp accepts (serde names), so new kinds of
+        // easing reach agents without changes here.
+        Some(o) => serde_json::from_value::<Interp>(Json::String(o.to_string())).map(Some).map_err(|_| {
+            format!("interp {o:?} is invalid; use hold, linear, bezier or spring (spring: ease[0] is the bounce, 0 to 1)")
+        }),
     }
 }
 
