@@ -51,6 +51,7 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
                 .flex()
                 .items_center()
                 .gap_2()
+                .child(gpui::img("brand/logo.svg").size(px(18.0)).flex_none())
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Kompy"))
                 .child(
                     Button::new("file-menu").ghost().small().label("File").dropdown_menu(move |menu, _, _| {

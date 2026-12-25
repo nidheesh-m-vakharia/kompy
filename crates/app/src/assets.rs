@@ -11,6 +11,9 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == "brand/logo.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../../assets/logo.svg"))));
+        }
         if let Some((_, bytes)) = EMBEDDED.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
         }

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="96" alt="Kompy logo"></p>
+
 # Kompy
 
 Kompy is a local, node-based compositor written in Rust: a node graph like
