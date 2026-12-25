@@ -12,7 +12,9 @@
 //! AsyncWrite`; [`listen`] accepts connections on a Unix socket (no TCP).
 //! The `kompy mcp` CLI is a stdio bridge to that socket.
 
+pub mod check;
 mod export;
+pub mod frames;
 mod server;
 mod transport;
 
@@ -39,6 +41,9 @@ pub struct RenderJob {
     pub frame: i64,
     pub scale: f32,
     pub encoding: FrameEncoding,
+    /// Apply the project's motion blur (exports and agent frames; off for
+    /// thumbnails and checks, which want speed).
+    pub motion_blur: bool,
 }
 
 /// Renders a job and reads it back to CPU memory. Called from worker
@@ -55,13 +60,8 @@ pub fn gpu_render_fn(gpu: kompy_render::Gpu) -> anyhow::Result<RenderFn> {
     Ok(Arc::new(move |job: RenderJob| {
         let mut st = state.lock();
         let (renderer, readback) = &mut *st;
-        let r = renderer.render(&RenderRequest {
-            project: &job.project,
-            dir: job.dir.as_deref(),
-            node: &job.node,
-            frame: job.frame,
-            scale: job.scale,
-        })?;
+        let req = RenderRequest { project: &job.project, dir: job.dir.as_deref(), node: &job.node, frame: job.frame, scale: job.scale };
+        let r = if job.motion_blur { renderer.render_blurred(&req)? } else { renderer.render(&req)? };
         let enc = match job.encoding {
             FrameEncoding::SrgbStraight => Encoding::SrgbStraight,
             FrameEncoding::Bt709Straight => Encoding::Bt709Straight,

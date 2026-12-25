@@ -87,6 +87,44 @@ fn is_err(r: &CallToolResult) -> bool {
     r.is_error == Some(true)
 }
 
+fn image_of(r: &CallToolResult) -> image::RgbaImage {
+    let img = r
+        .content
+        .iter()
+        .find_map(|c| match c {
+            ContentBlock::Image(i) => Some(i.clone()),
+            _ => None,
+        })
+        .expect("image content");
+    let png = base64::engine::general_purpose::STANDARD.decode(&img.data).unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn frames_by_time_regions_sheets_and_checks() {
+    let h = start().await;
+    assert!(!is_err(&call(&h, "add_node", json!({"kind": "solid", "id": "bg", "params": {"color": [0.0, 1.0, 0.0, 1.0]}})).await));
+    h.session.lock().apply(kompy_core::Command::SetMarker { name: "hit".into(), frame: 6, note: None }, Actor::User).unwrap();
+
+    // Time as a marker; a region at full resolution.
+    let r = call(&h, "render_frame", json!({"node": "bg", "marker": "hit", "region": {"x": 8, "y": 4, "w": 16, "h": 8}})).await;
+    assert!(!is_err(&r) && text(&r).contains("frame 6"), "{}", text(&r));
+    assert_eq!(image_of(&r).dimensions(), (16, 8));
+    let r = call(&h, "render_frame", json!({"node": "bg", "marker": "nope"})).await;
+    assert!(is_err(&r) && text(&r).contains("markers: hit"), "{}", text(&r));
+    let r = call(&h, "render_frame", json!({"node": "bg", "time": 0.2})).await;
+    assert!(text(&r).contains("frame 6"), "{}", text(&r));
+
+    let r = call(&h, "contact_sheet", json!({"node": "bg", "step": 3, "columns": 2, "thumb_width": 32})).await;
+    assert!(!is_err(&r) && text(&r).contains("4 cells"), "{}", text(&r));
+
+    let r = call(&h, "check", json!({"node": "bg"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(v["frames_checked"], json!(10));
+    assert!(v["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "blank"), "{v}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lists_tools_with_schemas() {
     let h = start().await;
@@ -155,7 +193,7 @@ async fn errors_say_what_is_valid() {
     let r = call(&h, "set_keyframes", json!({"node": "b", "param": "radius", "keys": [{"frame": 1, "value": 3, "interp": "wobbly"}]})).await;
     assert!(is_err(&r) && text(&r).contains("use hold, linear or bezier"), "{}", text(&r));
     let r = call(&h, "render_frame", json!({"frame": 99})).await;
-    assert!(is_err(&r) && text(&r).contains("outside the project (0..10)"), "{}", text(&r));
+    assert!(is_err(&r) && text(&r).contains("outside the project (0..=9"), "{}", text(&r));
 }
 
 #[tokio::test(flavor = "multi_thread")]
