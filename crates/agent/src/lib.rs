@@ -12,6 +12,7 @@
 //! AsyncWrite`; [`listen`] accepts connections on a Unix socket (no TCP).
 //! The `kompy mcp` CLI is a stdio bridge to that socket.
 
+mod audio_tools;
 mod export;
 mod server;
 mod transport;

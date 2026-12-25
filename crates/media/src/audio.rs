@@ -441,7 +441,10 @@ pub fn check_project(project: &Project, dir: Option<&Path>, work_dir: &Path, tar
 
     let stems = mixdown(&clips, total, work_dir)?;
     let lo = loudness(&stems.mix)?;
-    if (lo.integrated_lufs - targets.lufs).abs() > targets.tolerance {
+    // EBU R128 integrates 400 ms blocks with gating: under about a second
+    // (or silence) there is nothing meaningful to compare with the target.
+    let measurable = total >= 1.0 && lo.integrated_lufs > -69.0;
+    if measurable && (lo.integrated_lufs - targets.lufs).abs() > targets.tolerance {
         let delta = targets.lufs - lo.integrated_lufs;
         issues.push(AudioIssue {
             time_s: 0.0,
