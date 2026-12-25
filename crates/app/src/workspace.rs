@@ -111,6 +111,8 @@ pub struct Workspace {
     pub viewer_pan: Point<f32>,
     pub viewer_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub left_tab: usize,
+    /// On-canvas viewer tools (see viewer_tools).
+    pub tools: crate::viewer_tools::Tools,
     /// Export dialog state, the shared export manager (agents use it too),
     /// and (job, done, total) while an export runs.
     pub export_form: Option<crate::export_ui::ExportForm>,
@@ -184,6 +186,7 @@ impl Workspace {
             viewer_pan: point(0.0, 0.0),
             viewer_bounds: Rc::new(Cell::new(Bounds::default())),
             left_tab: 0,
+            tools: Default::default(),
             export_form: None,
             exports: Default::default(),
             export_progress: None,
@@ -856,6 +859,10 @@ impl Workspace {
         if m.platform || m.control || m.alt {
             return;
         }
+        if crate::viewer_tools::key_down(self, ev, cx) {
+            return;
+        }
+        let m = &ev.keystroke.modifiers;
         match ev.keystroke.key.as_str() {
             "backspace" | "delete" => self.delete_selection(cx),
             "space" => {
@@ -910,6 +917,9 @@ impl Workspace {
     }
 
     pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if crate::viewer_tools::mouse_move(self, ev, cx) {
+            return;
+        }
         match &mut self.drag {
             Drag::None => return,
             Drag::Pan { start, pan0 } => {
@@ -975,6 +985,9 @@ impl Workspace {
     }
 
     pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::viewer_tools::mouse_up(self, ev, cx) {
+            return;
+        }
         let drag = std::mem::take(&mut self.drag);
         match drag {
             Drag::Marquee { start, now, additive } => crate::graph::finish_marquee(self, start, now, additive),

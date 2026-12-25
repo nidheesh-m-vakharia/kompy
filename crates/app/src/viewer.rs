@@ -1,5 +1,6 @@
 //! The viewer: shows the rendered frame straight from the GPU texture, with
-//! zoom (fit or a fixed ratio, around the cursor) and pan.
+//! zoom (fit or a fixed ratio, around the cursor), pan, and the on-canvas
+//! tool overlay (see `viewer_tools`).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -13,63 +14,69 @@ use gpui_component::button::{Button, ButtonVariants as _};
 
 use crate::actions::*;
 use crate::theme;
+use crate::viewer_tools::{self, Tool, ViewMap};
 use crate::workspace::{Drag, Workspace};
 
-/// Displayed size (logical px) of the frame for the current zoom.
-fn display_scale(ws: &Workspace, window: &Window, w: f32, h: f32) -> f32 {
+/// Project px <-> window px for the current bounds, zoom and pan. Uses the
+/// project size (not the texture's), so half-resolution previews during
+/// interaction show at the same size.
+fn view_map(ws: &Workspace, window: &Window) -> ViewMap {
     let b = ws.viewer_bounds.get();
-    match ws.viewer_zoom {
-        Some(z) => z / window.scale_factor(),
-        None => {
-            let (aw, ah) = (f32::from(b.size.width) - 32.0, f32::from(b.size.height) - 32.0);
-            (aw / w).min(ah / h).max(0.01)
-        }
-    }
+    let s = &ws.project.settings;
+    ViewMap::new(
+        [f32::from(b.origin.x) as f64, f32::from(b.origin.y) as f64],
+        [f32::from(b.size.width) as f64, f32::from(b.size.height) as f64],
+        s.width as f64,
+        s.height as f64,
+        ws.viewer_zoom,
+        window.scale_factor(),
+        [ws.viewer_pan.x as f64, ws.viewer_pan.y as f64],
+    )
 }
 
 fn zoom_at(ws: &mut Workspace, window: &Window, factor: f32, mouse: gpui::Point<gpui::Pixels>) {
-    let Some(f) = &ws.viewer.frame else { return };
-    let (w, h) = (f.width as f32, f.height as f32);
-    let old = display_scale(ws, window, w, h);
-    let z = (old * window.scale_factor() * factor).clamp(0.05, 32.0);
+    let old = view_map(ws, window);
+    let z = (old.scale as f32 * window.scale_factor() * factor).clamp(0.05, 32.0);
     ws.viewer_zoom = Some(z);
-    let new = display_scale(ws, window, w, h);
-    // Keep the image point under the cursor fixed.
-    let b = ws.viewer_bounds.get();
-    let c = point(f32::from(b.origin.x) + f32::from(b.size.width) / 2.0, f32::from(b.origin.y) + f32::from(b.size.height) / 2.0);
-    let m = point(f32::from(mouse.x) - c.x - ws.viewer_pan.x, f32::from(mouse.y) - c.y - ws.viewer_pan.y);
-    let k = new / old;
-    ws.viewer_pan = point(ws.viewer_pan.x - m.x * (k - 1.0), ws.viewer_pan.y - m.y * (k - 1.0));
+    let new = view_map(ws, window);
+    // Keep the project point under the cursor fixed.
+    let q = [f32::from(mouse.x) as f64, f32::from(mouse.y) as f64];
+    let p = old.to_project(q);
+    let moved = new.to_screen(p);
+    ws.viewer_pan = point(ws.viewer_pan.x + (q[0] - moved[0]) as f32, ws.viewer_pan.y + (q[1] - moved[1]) as f32);
 }
 
 pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {
+    viewer_tools::apply_pending_focus(ws, window, cx);
     let bounds_cell = ws.viewer_bounds.clone();
+    let map = view_map(ws, window);
+    ws.tools.map = Some(map);
     let frame = ws.viewer.frame.as_ref().map(|f| (f.texture.clone(), f.width, f.height, f.render_ms, f.nodes_rendered));
-    let zoom_label = match (ws.viewer_zoom, &frame) {
-        (None, Some((_, w, h, ..))) => format!("Fit {:.0}%", display_scale(ws, window, *w as f32, *h as f32) * window.scale_factor() * 100.0),
-        (Some(z), _) => format!("{:.0}%", z * 100.0),
-        _ => "Fit".into(),
+    let zoom_label = match ws.viewer_zoom {
+        None => format!("Fit {:.0}%", map.scale as f32 * window.scale_factor() * 100.0),
+        Some(z) => format!("{:.0}%", z * 100.0),
     };
+    let b = ws.viewer_bounds.get();
     let image = frame.as_ref().map(|(tex, w, h, ..)| {
-        let s = display_scale(ws, window, *w as f32, *h as f32);
         let texture: Arc<dyn Any + Send + Sync> = tex.clone();
         let source = SurfaceSource::Texture { texture, size: size(gpui::DevicePixels(*w as i32), gpui::DevicePixels(*h as i32)) };
-        let (dw, dh) = (*w as f32 * s, *h as f32 * s);
-        let b = ws.viewer_bounds.get();
-        let (cw, ch) = (f32::from(b.size.width), f32::from(b.size.height));
+        let (dw, dh) = ((map.width * map.scale) as f32, (map.height * map.scale) as f32);
         div()
             .absolute()
-            .left(px((cw - dw) / 2.0 + ws.viewer_pan.x))
-            .top(px((ch - dh) / 2.0 + ws.viewer_pan.y))
+            .left(px(map.origin[0] as f32) - b.origin.x)
+            .top(px(map.origin[1] as f32) - b.origin.y)
             .w(px(dw))
             .h(px(dh))
             .border_1()
             .border_color(theme::gray(4))
             .child(surface(source).object_fit(ObjectFit::Fill).size_full())
     });
+    let marks = viewer_tools::marks(ws);
+    let overlay = canvas(|_, _, _| {}, move |_, _, window, _| viewer_tools::paint(&marks, window)).absolute().size_full();
     let stats = frame.as_ref().map(|(_, w, h, ms, n)| format!("{w}x{h}   {ms:.1} ms   {n} re-rendered"));
     let empty = ws.project.nodes.is_empty();
     let error = ws.viewer.error.clone();
+    let tool = ws.tools.tool;
 
     div()
         .size_full()
@@ -103,8 +110,15 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
                 .flex_1()
                 .relative()
                 .overflow_hidden()
+                .map(|d| match tool {
+                    Tool::Hand => d.cursor_grab(),
+                    Tool::Pen | Tool::Rect | Tool::Ellipse => d.cursor_crosshair(),
+                    Tool::Text => d.cursor_text(),
+                    Tool::Move => d,
+                })
                 .child(canvas(move |b, _, _| bounds_cell.set(b), |_, _, _, _| {}).absolute().size_full())
                 .children(image)
+                .child(overlay)
                 .when(empty, |d| {
                     d.flex().items_center().justify_center().child(
                         div()
@@ -158,9 +172,7 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
                     MouseButton::Left,
                     cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
                         window.focus(&ws.focus, cx);
-                        if ws.space_pan() {
-                            ws.drag = Drag::ViewerPan { start: ev.position, pan0: ws.viewer_pan };
-                        }
+                        viewer_tools::mouse_down(ws, ev, cx);
                         cx.notify();
                     }),
                 ),
