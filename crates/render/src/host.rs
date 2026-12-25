@@ -14,7 +14,8 @@ use kompy_media::video::VideoDecoder;
 
 use super::{MediaEntry, Renderer, Tex, resolve_media};
 use crate::kinds::{Extra, Source};
-use crate::sources::{SvgFit, TextSystem, flatten, rasterize_svg};
+use crate::character::{self, Posing};
+use crate::sources::{SvgFit, TextSystem, flatten, rasterize_svg, rasterize_svg_text};
 
 /// What a source kind hands the shader besides its params.
 #[derive(Default)]
@@ -38,6 +39,9 @@ pub(super) struct HostCaches {
     videos: BTreeMap<PathBuf, VideoDecoder>,
     video_frames: VecDeque<(u64, Arc<Tex>)>,
     sequence: VecDeque<(PathBuf, Option<SystemTime>, Arc<Tex>, bool)>,
+    /// Character sheets by file: one shared, locked source per character.
+    sheets: BTreeMap<PathBuf, (Option<SystemTime>, Arc<String>)>,
+    character_cache: VecDeque<(u64, Arc<Tex>)>,
 }
 
 fn param_str<'a>(values: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
@@ -70,7 +74,71 @@ fn cache_put<T>(cache: &mut VecDeque<(u64, T)>, key: u64, v: T, cap: usize) {
     }
 }
 
+/// The character node's posing from its resolved params.
+pub(super) fn posing_of(values: &BTreeMap<String, Value>) -> Posing {
+    Posing {
+        pose: param_str(values, "pose").to_string(),
+        mouth: param_str(values, "mouth").to_string(),
+        blink: param_num(values, "blink"),
+        rotations: (1..=3).map(|i| (param_str(values, &format!("part_{i}")).to_string(), param_num(values, &format!("angle_{i}")))).collect(),
+    }
+}
+
 impl Renderer {
+    /// Loads (cached by file and mtime) and poses a character sheet. Returns
+    /// the path, the posed sheet and the sheet's size in SVG pixels.
+    pub(super) fn posed_character(
+        &mut self,
+        dir: Option<&Path>,
+        values: &BTreeMap<String, Value>,
+    ) -> Result<(PathBuf, character::Posed, (f64, f64))> {
+        let file = param_str(values, "file");
+        if file.is_empty() {
+            bail!("no character sheet set; choose an SVG (see assets/sample_character.svg for the conventions)");
+        }
+        let path = resolve_media(dir, file);
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let fresh = self.host.sheets.get(&path).is_some_and(|(m, _)| *m == modified);
+        if !fresh {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            self.host.sheets.insert(path.clone(), (modified, Arc::new(text)));
+        }
+        let text = self.host.sheets[&path].1.clone();
+        let posed = character::pose(&text, &posing_of(values))?;
+        let opt = resvg::usvg::Options::default();
+        let tree = resvg::usvg::Tree::from_data(posed.svg.as_bytes(), &opt, &resvg::usvg::Resolvers::default()).context("parsing character sheet")?;
+        let size = (tree.size().width() as f64, tree.size().height() as f64);
+        Ok((path, posed, size))
+    }
+
+    /// Where a character's contact point is at `frame`, in project pixels
+    /// from the frame centre (the same space as `position` params).
+    pub(super) fn contact_point(
+        &mut self,
+        project: &kompy_core::Project,
+        dir: Option<&Path>,
+        node: &str,
+        point: &str,
+        frame: i64,
+    ) -> Result<[f64; 2]> {
+        let n = project.find(node).ok_or_else(|| anyhow!("follow: no node with id or name {node:?}"))?.clone();
+        if n.kind != "character" {
+            bail!("follow: {} ({}) is not a character node", n.id, n.kind);
+        }
+        let kind = self.kinds.get("character").ok_or_else(|| anyhow!("character kind missing"))?;
+        let values: BTreeMap<String, Value> =
+            kind.spec.params.iter().map(|p| (p.name.clone(), n.param_at(&p.name, frame as f64).unwrap_or(p.default.clone()))).collect();
+        let (_, posed, size) = self.posed_character(dir, &values)?;
+        let Some(p) = posed.contacts.get(point) else {
+            let names: Vec<&String> = posed.contacts.keys().collect();
+            bail!("follow: character {} has no contact point {point:?}; it has: {names:?}", n.id);
+        };
+        let px = character::user_to_px(&posed.svg, size, *p);
+        let zoom = values.get("zoom").and_then(Value::as_f64).unwrap_or(1.0);
+        let pos = values.get("position").and_then(Value::as_vec2).unwrap_or([0.0, 0.0]);
+        Ok([pos[0] + (px[0] - size.0 / 2.0) * zoom, pos[1] + (px[1] - size.1 / 2.0) * zoom])
+    }
+
     pub(super) fn prepare_source(
         &mut self,
         source: Source,
@@ -83,6 +151,23 @@ impl Renderer {
     ) -> Result<Host> {
         let what = || format!("{} node {} ({})", node.kind, node.id, node.name);
         match source {
+            Source::Character => {
+                let (path, posed, _) = self.posed_character(dir, values).with_context(what)?;
+                let zoom = param_num(values, "zoom").max(1e-3) as f32;
+                // Rasterized at the size it is shown: zoom x resolution scale.
+                let k = zoom * scale;
+                let key = hash_of(|h| (&path, &posed.svg, k.to_bits()).hash(h));
+                let tex = match cache_get(&self.host.character_cache, key) {
+                    Some(t) => t,
+                    None => {
+                        let (px, _) = rasterize_svg_text(&posed.svg, path.parent(), k).with_context(what)?;
+                        let tex = Arc::new(self.upload(&px));
+                        cache_put(&mut self.host.character_cache, key, tex.clone(), 16);
+                        tex
+                    }
+                };
+                Ok(Host { tex: Some(tex), sig: key, ..Default::default() })
+            }
             Source::Mesh3d | Source::Light3d | Source::Render3d => {
                 anyhow::bail!("{}: 3D kinds are evaluated as scenes, not image sources", what())
             }
@@ -103,12 +188,24 @@ impl Renderer {
                 let align = enum_index(values, "align", &["left", "center", "right"]) as i32;
                 let tracking = param_num(values, "tracking") as f32 * scale;
                 let line_height = param_num(values, "line_height") as f32;
-                let key = hash_of(|h| (&text, &family, size.to_bits(), align, tracking.to_bits(), line_height.to_bits()).hash(h));
+                // The frame relative to the anchor; only huge type is cropped
+                // to it, so the view joins the cache key only then.
+                let pos = values.get("position").and_then(|v| v.as_vec2()).unwrap_or([0.0, 0.0]);
+                let (hw, hh) = (out.0 as f32 / 2.0, out.1 as f32 / 2.0);
+                let (px, py) = (pos[0] as f32 * scale, pos[1] as f32 * scale);
+                let view = [-hw - px, -hh - py, hw - px, hh - py];
+                let huge = size * line_height.max(1.0) * (1 + text.lines().count()) as f32 > 4096.0 || size * text.len() as f32 > 8192.0;
+                let key = hash_of(|h| {
+                    (&text, &family, size.to_bits(), align, tracking.to_bits(), line_height.to_bits()).hash(h);
+                    if huge {
+                        view.map(f32::to_bits).hash(h);
+                    }
+                });
                 let (tex, anchor) = match self.host.text_cache.iter().find(|(k, _, _)| *k == key) {
                     Some((_, t, a)) => (t.clone(), *a),
                     None => {
                         let ts = self.host.text.get_or_insert_with(TextSystem::new);
-                        let raster = ts.rasterize(&text, &family, size, align, tracking, line_height);
+                        let raster = ts.rasterize(&text, &family, size, align, tracking, line_height, view);
                         let tex = Arc::new(self.upload(&raster.pixels));
                         self.host.text_cache.push_back((key, tex.clone(), raster.anchor));
                         while self.host.text_cache.len() > 16 {

@@ -20,6 +20,9 @@ use serde_json::{Value as Json, json};
 use crate::export::{ExportManager, settings_from_export_node};
 use crate::{RenderFn, RenderJob};
 
+#[path = "layout_tools.rs"]
+mod layout_tools;
+
 type ToolResult = Result<CallToolResult, ErrorData>;
 
 fn ok_json(v: Json) -> ToolResult {
@@ -194,6 +197,9 @@ pub struct RenderArg {
     /// Resolution scale; defaults to fit within 1024 px.
     #[serde(default)]
     pub scale: Option<f32>,
+    /// Layout to render ("base", or a name from list_layouts); defaults to the active one.
+    #[serde(default)]
+    pub layout: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -201,6 +207,9 @@ pub struct ExportArg {
     /// An export node to take settings from. Other fields override it.
     #[serde(default)]
     pub export_node: Option<String>,
+    /// Layout to export ("base", or a name from list_layouts); defaults to the active one.
+    #[serde(default)]
+    pub layout: Option<String>,
     /// Node to render (when not using an export node). Defaults to the viewer's input.
     #[serde(default)]
     pub node: Option<String>,
@@ -353,7 +362,7 @@ impl KompyServer {
 
     /// Shares an export manager (e.g. with the app's own export UI).
     pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() }
+        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() }
     }
 
     /// Applies a command as the agent, after enforcing the path policy.
@@ -688,7 +697,12 @@ impl KompyServer {
         };
         let (project, dir) = {
             let s = self.session.lock();
-            (Arc::new(s.project().clone()), s.dir().map(|d| d.to_path_buf()))
+            let layout = a.layout.clone().or_else(|| s.project().active().map(String::from));
+            let project = match s.project().for_layout(layout.as_deref()) {
+                Ok(p) => p,
+                Err(e) => return fail(e),
+            };
+            (Arc::new(project), s.dir().map(|d| d.to_path_buf()))
         };
         let frame = a.frame.unwrap_or(0);
         if frame < 0 || frame >= project.settings.duration as i64 {
@@ -718,7 +732,12 @@ impl KompyServer {
     async fn export_start(&self, Parameters(a): Parameters<ExportArg>) -> ToolResult {
         let (project, dir, policy) = {
             let s = self.session.lock();
-            (Arc::new(s.project().clone()), s.dir().map(|d| d.to_path_buf()), PathPolicy::new(s.dir()))
+            let layout = a.layout.clone().or_else(|| s.project().active().map(String::from));
+            let project = match s.project().for_layout(layout.as_deref()) {
+                Ok(p) => p,
+                Err(e) => return fail(e),
+            };
+            (Arc::new(project), s.dir().map(|d| d.to_path_buf()), PathPolicy::new(s.dir()))
         };
         let base = match &a.export_node {
             Some(id) => {

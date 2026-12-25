@@ -3939,8 +3939,10 @@ dependencies = [
  "log",
  "pollster",
  "resvg 0.51.0",
+ "roxmltree",
  "serde",
  "serde_json",
+ "svgtypes",
  "tempfile",
  "wgpu",
 ]

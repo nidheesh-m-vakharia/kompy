@@ -106,6 +106,44 @@ async fn lists_tools_with_schemas() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn layouts_overrides_and_characters() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "bg"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_layout", json!({"name": "vertical"})).await;
+    assert!(is_err(&r) && text(&r).contains("create"), "{}", text(&r));
+    let r = call(&h, "set_layout", json!({"name": "vertical", "create": [36, 64]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_override", json!({"node": "bg", "layout": "vertical", "param": "color", "value": [0.0, 1.0, 0.0, 1.0]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "list_layouts", json!({})).await;
+    assert!(text(&r).contains("\"active\": \"vertical\"") && text(&r).contains("color"), "{}", text(&r));
+    // Renders follow the requested (or active) layout's size and overrides.
+    for (layout, dims, px) in [("vertical", (36, 64), [0u8, 255, 0, 255]), ("base", (64, 36), [188, 188, 188, 255])] {
+        let r = call(&h, "render_frame", json!({"node": "bg", "scale": 1.0, "layout": layout})).await;
+        assert!(!is_err(&r), "{}", text(&r));
+        let img = r.content.iter().find_map(|c| match c {
+            ContentBlock::Image(i) => Some(i.clone()),
+            _ => None,
+        });
+        let png = base64::engine::general_purpose::STANDARD.decode(&img.unwrap().data).unwrap();
+        let d = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(d.dimensions(), dims, "{layout}");
+        assert_eq!(d.get_pixel(5, 5).0, px, "{layout}");
+    }
+    let r = call(&h, "clear_override", json!({"node": "bg", "layout": "vertical", "param": "color"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    // Character introspection.
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/sample_character.svg"), dir.join("hero.svg")).unwrap();
+    let r = call(&h, "add_node", json!({"kind": "character", "id": "hero", "params": {"file": "hero.svg"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "get_character", json!({"node": "hero"})).await;
+    let t = text(&r);
+    assert!(!is_err(&r) && t.contains("wave") && t.contains("hand_r") && t.contains("\"o\""), "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn edits_are_attributed_undoable_and_render() {
     let h = start().await;
     let r = call(&h, "add_node", json!({"kind": "solid", "id": "bg", "params": {"color": [1.0, 0.0, 0.0, 1.0]}})).await;

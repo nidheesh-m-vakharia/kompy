@@ -9,6 +9,9 @@ use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Sw
 use kompy_core::BezierPath;
 use kompy_media::Pixels;
 
+/// Largest texture side a raster may use (wgpu's default limit).
+const MAX_TEXTURE: i32 = 8192;
+
 /// Text glyph coverage for one layout, plus the texture pixel that lands on
 /// the node's `position`.
 pub struct TextRaster {
@@ -30,7 +33,20 @@ impl TextSystem {
     /// 1 center, 2 right; the anchor is the left/center/right of the first
     /// line's baseline. `tracking` is extra space between letters in
     /// output pixels; `line_height` is a multiple of `size`.
-    pub fn rasterize(&mut self, text: &str, family: &str, size: f32, align: i32, tracking: f32, line_height: f32) -> TextRaster {
+    ///
+    /// `view` is the frame as a rectangle relative to the anchor point
+    /// (output pixels). Text bigger than a GPU texture is cropped to it, so
+    /// type larger than the frame still renders.
+    pub fn rasterize(
+        &mut self,
+        text: &str,
+        family: &str,
+        size: f32,
+        align: i32,
+        tracking: f32,
+        line_height: f32,
+        view: [f32; 4],
+    ) -> TextRaster {
         let size = size.max(1.0);
         let metrics = Metrics::new(size, (size * line_height).max(1.0));
         let mut buffer = Buffer::new(&mut self.fonts, metrics);
@@ -80,13 +96,32 @@ impl TextSystem {
             x1 = x1.max(x + *w as i32);
             y1 = y1.max(y + *h as i32);
         }
+        let baseline = first_baseline.unwrap_or(size);
+        let ax = match align {
+            1 => width / 2.0,
+            2 => width,
+            _ => 0.0,
+        };
+        if x1 - x0 + 2 * pad > MAX_TEXTURE || y1 - y0 + 2 * pad > MAX_TEXTURE {
+            // Larger than a texture: keep only the part inside the frame.
+            x0 = x0.max((ax + view[0]).floor() as i32);
+            y0 = y0.max((baseline + view[1]).floor() as i32);
+            x1 = x1.min((ax + view[2]).ceil() as i32).max(x0 + 1);
+            y1 = y1.min((baseline + view[3]).ceil() as i32).max(y0 + 1);
+            x1 = x1.min(x0 + MAX_TEXTURE - 2 * pad);
+            y1 = y1.min(y0 + MAX_TEXTURE - 2 * pad);
+        }
         let (tw, th) = ((x1 - x0 + 2 * pad) as u32, (y1 - y0 + 2 * pad) as u32);
         let mut pixels = Pixels::new(tw, th);
         for (gx, gy, w, h, data, color) in glyphs {
             for row in 0..h {
                 for col in 0..w {
-                    let tx = (gx - x0 + pad) as u32 + col;
-                    let ty = (gy - y0 + pad) as u32 + row;
+                    let (px, py) = (gx + col as i32, gy + row as i32);
+                    if px < x0 - pad || py < y0 - pad || px >= x1 + pad || py >= y1 + pad {
+                        continue;
+                    }
+                    let tx = (px - x0 + pad) as u32;
+                    let ty = (py - y0 + pad) as u32;
                     let i = ((ty * tw + tx) * 4) as usize;
                     let cov = if color {
                         data[((row * w + col) * 4 + 3) as usize]
@@ -99,12 +134,6 @@ impl TextSystem {
                 }
             }
         }
-        let baseline = first_baseline.unwrap_or(size);
-        let ax = match align {
-            1 => width / 2.0,
-            2 => width,
-            _ => 0.0,
-        };
         TextRaster { pixels, anchor: [ax - x0 as f32 + pad as f32, baseline - y0 as f32 + pad as f32] }
     }
 }
@@ -151,6 +180,25 @@ pub fn rasterize_svg(path: &Path, frame: (u32, u32), fit: SvgFit, user_scale: f3
         o.copy_from_slice(&[c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0, c.alpha() as f32 / 255.0]);
     }
     Ok(px)
+}
+
+/// Rasterizes SVG text at `k` output pixels per SVG pixel (straight sRGB).
+/// Returns the pixels and the SVG's own size in pixels.
+pub fn rasterize_svg_text(svg: &str, resources: Option<&Path>, k: f32) -> Result<(Pixels, (f32, f32))> {
+    let opt = resvg::usvg::Options { resources_dir: resources.map(|p| p.to_path_buf()), ..Default::default() };
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt, &resvg::usvg::Resolvers::default()).context("parsing SVG")?;
+    let size = tree.size();
+    let (sw, sh) = (size.width().max(1e-3), size.height().max(1e-3));
+    let k = k.max(1e-3).min(8192.0 / sw.max(sh));
+    let (w, h) = (((sw * k).ceil() as u32).clamp(1, 8192), ((sh * k).ceil() as u32).clamp(1, 8192));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).context("SVG raster is too large")?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
+    let mut px = Pixels::new(w, h);
+    for (o, c) in px.data.chunks_exact_mut(4).zip(pixmap.pixels()) {
+        let c = c.demultiply();
+        o.copy_from_slice(&[c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0, c.alpha() as f32 / 255.0]);
+    }
+    Ok((px, (sw, sh)))
 }
 
 /// Flattens a bezier path into line segments `[x0, y0, x1, y1]` (project

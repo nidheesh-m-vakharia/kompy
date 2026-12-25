@@ -140,7 +140,7 @@ impl Workspace {
         window.focus(&focus, cx);
         let (project, revision) = {
             let s = session.lock();
-            (Arc::new(s.project().clone()), s.revision())
+            (Arc::new(view_of(s.project())), s.revision())
         };
         let rx = session.lock().subscribe();
         // Edits can come from other threads (the agent); refresh when they do.
@@ -213,7 +213,7 @@ impl Workspace {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let s = self.session.lock();
         if s.revision() != self.revision {
-            self.project = Arc::new(s.project().clone());
+            self.project = Arc::new(view_of(s.project()));
             self.revision = s.revision();
             drop(s);
             self.selection.retain(|id| self.project.nodes.contains_key(id));
@@ -528,8 +528,10 @@ impl Workspace {
         self.viewer.in_flight = true;
         log::debug!("render request {:?}", key);
         self.viewer.last_key = Some(key);
+        let mut project = (*self.project).clone();
+        project.active_layout = None; // already applied by view_of
         worker.send(Request {
-            project: self.project.clone(),
+            project: Arc::new(project),
             dir: self.dir(),
             node,
             frame: self.frame,
@@ -727,7 +729,11 @@ impl Workspace {
             x = x.round();
         }
         let Some(id) = &f.node else {
-            let mut settings = self.project.settings.clone();
+            if self.layout().is_some() && matches!(f.param.as_str(), "width" | "height") {
+                self.flash("This size belongs to the layout; switch to the base layout to change the project size", cx);
+                return;
+            }
+            let mut settings = self.session.lock().project().settings.clone();
             match f.param.as_str() {
                 "width" => settings.width = x.max(1.0) as u32,
                 "height" => settings.height = x.max(1.0) as u32,
@@ -895,6 +901,34 @@ impl Workspace {
             }))
             .on_action(cx.listener(|ws, a: &AddNode, _, cx| ws.add_node(&a.kind, cx)))
             .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_export(window, cx)))
+    }
+
+    /// The active layout (`None` = base format).
+    pub fn layout(&self) -> Option<&str> {
+        self.project.active_layout.as_deref()
+    }
+
+    pub fn set_layout(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.apply(Command::SetActiveLayout { name }, None, cx);
+        self.viewer_zoom = None;
+        self.fit_pending = true;
+    }
+
+    /// Adds a 9:16 layout from the base size and switches to it.
+    pub fn add_vertical_layout(&mut self, cx: &mut Context<Self>) {
+        let base = self.session.lock().project().settings.clone();
+        let (w, h) = (base.width.min(base.height), base.width.max(base.height));
+        let mut name = "vertical".to_string();
+        let mut i = 2;
+        while self.project.layout(&name).is_some() {
+            name = format!("vertical_{i}");
+            i += 1;
+        }
+        let cmd = Command::Batch {
+            commands: vec![Command::AddLayout { name: name.clone(), width: w, height: h }, Command::SetActiveLayout { name: Some(name) }],
+        };
+        self.apply(cmd, None, cx);
+        self.fit_pending = true;
     }
 
     pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -1078,6 +1112,15 @@ impl Workspace {
         }
         cx.notify();
     }
+}
+
+/// What the editor shows: the project as its active layout sees it (layout
+/// size, overrides merged), keeping the layout list and the active name.
+pub fn view_of(p: &Project) -> Project {
+    let active = p.active().map(String::from);
+    let mut v = p.for_layout(active.as_deref()).unwrap_or_else(|_| p.clone());
+    v.active_layout = active;
+    v
 }
 
 pub fn setting_value(p: &Project, name: &str) -> f64 {

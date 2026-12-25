@@ -62,6 +62,16 @@ pub enum Command {
         note: Option<String>,
     },
     DeleteMarker { name: String },
+    /// Adds an output format, e.g. {"name": "vertical", "width": 1080, "height": 1920}.
+    AddLayout { name: String, width: u32, height: u32 },
+    RemoveLayout { name: String },
+    RenameLayout { name: String, to: String },
+    /// Makes a layout the one being edited and viewed (`null` or "base" for the base format).
+    SetActiveLayout { name: Option<String> },
+    /// Sets a param's value in one layout only.
+    SetOverride { node: String, layout: String, param: String, value: Param },
+    /// Removes a layout override, so the param follows the base value again.
+    ClearOverride { node: String, layout: String, param: String },
     RenameMarker { name: String, to: String },
     /// Applies every command or none, as one undo step.
     Batch { commands: Vec<Command> },
@@ -88,6 +98,12 @@ impl Command {
             Command::SetSettings { .. } => "Project settings".into(),
             Command::SetMarker { name, frame, .. } => format!("Marker {name} @{frame}"),
             Command::DeleteMarker { name } => format!("Delete marker {name}"),
+            Command::AddLayout { name, .. } => format!("Add layout {name}"),
+            Command::RemoveLayout { name } => format!("Remove layout {name}"),
+            Command::RenameLayout { name, to } => format!("Rename layout {name} to {to}"),
+            Command::SetActiveLayout { name } => format!("Layout {}", name.as_deref().unwrap_or("base")),
+            Command::SetOverride { param, layout, .. } => format!("Set {param} in {layout}"),
+            Command::ClearOverride { param, layout, .. } => format!("Reset {param} in {layout}"),
             Command::RenameMarker { name, to } => format!("Rename marker {name} to {to}"),
             Command::Batch { commands } => match commands.as_slice() {
                 [one] => one.label(),
@@ -137,6 +153,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 inputs: BTreeMap::new(),
                 time: None,
                 bypass: false,
+                overrides: BTreeMap::new(),
             };
             for (pname, value) in params {
                 check_param(catalog, &node, pname, value)?;
@@ -174,12 +191,14 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 prepare_keys(keys);
             }
             check_param(catalog, &project.nodes[&id], param, &value)?;
-            project.nodes.get_mut(&id).unwrap().params.insert(param.clone(), value);
+            let layout = project.active().map(String::from);
+            project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, value);
         }
         Command::SetKeyframe { node, param, frame, value, interp, ease } => {
             let id = resolve(project, node)?;
+            let layout = project.active().map(String::from);
             let n = &project.nodes[&id];
-            let mut keys = match n.params.get(param) {
+            let mut keys = match n.effective(layout.as_deref(), param) {
                 Some(Param::Animated { keys }) => keys.clone(),
                 _ => Vec::new(),
             };
@@ -204,12 +223,13 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             keys.sort_by_key(|k| k.frame);
             let p = Param::Animated { keys };
             check_param(catalog, n, param, &p)?;
-            project.nodes.get_mut(&id).unwrap().params.insert(param.clone(), p);
+            project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, p);
         }
         Command::DeleteKeyframe { node, param, frame } => {
             let id = resolve(project, node)?;
+            let layout = project.active().map(String::from);
             let n = project.nodes.get_mut(&id).unwrap();
-            let Some(Param::Animated { keys }) = n.params.get_mut(param) else {
+            let Some(Param::Animated { keys }) = n.effective_mut(layout.as_deref(), param) else {
                 return err(format!("param {param:?} on {id} has no keyframes"));
             };
             let Some(i) = keys.iter().position(|k| k.frame == *frame) else {
@@ -218,13 +238,14 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             };
             let removed = keys.remove(i);
             if keys.is_empty() {
-                n.params.insert(param.clone(), Param::Static(removed.value));
+                n.set_effective(layout.as_deref(), param, Param::Static(removed.value));
             }
         }
         Command::MoveKeyframes { node, param, frames, delta } => {
             let id = resolve(project, node)?;
+            let layout = project.active().map(String::from);
             let n = project.nodes.get_mut(&id).unwrap();
-            let Some(Param::Animated { keys }) = n.params.get_mut(param) else {
+            let Some(Param::Animated { keys }) = n.effective_mut(layout.as_deref(), param) else {
                 return err(format!("param {param:?} on {id} has no keyframes"));
             };
             let all: Vec<String> = keys.iter().map(|k| k.frame.to_string()).collect();
@@ -317,6 +338,82 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
             };
             project.markers.insert(to.clone(), m);
+        }
+        Command::AddLayout { name, width, height } => {
+            if !valid_id(name) || name == "base" {
+                return err(format!("layout name {name:?} is invalid; use letters, digits, '_' or '-' (not \"base\"), e.g. \"vertical\""));
+            }
+            if project.layout(name).is_some() {
+                return err(format!("a layout named {name:?} already exists; layouts: {}", project.layout_names()));
+            }
+            if *width == 0 || *height == 0 || *width > 16384 || *height > 16384 {
+                return err(format!("layout size {width}x{height} is invalid; width and height must be 1..=16384"));
+            }
+            project.layouts.push(crate::model::Layout { name: name.clone(), width: *width, height: *height });
+        }
+        Command::RemoveLayout { name } => {
+            let Some(i) = project.layouts.iter().position(|l| l.name == *name) else {
+                return err(format!("no layout named {name:?}; layouts: {}", project.layout_names()));
+            };
+            project.layouts.remove(i);
+            if project.active_layout.as_deref() == Some(name) {
+                project.active_layout = None;
+            }
+            for n in project.nodes.values_mut() {
+                n.overrides.remove(name);
+            }
+        }
+        Command::RenameLayout { name, to } => {
+            if !valid_id(to) || to == "base" {
+                return err(format!("layout name {to:?} is invalid; use letters, digits, '_' or '-' (not \"base\")"));
+            }
+            if project.layout(to).is_some() {
+                return err(format!("a layout named {to:?} already exists"));
+            }
+            let Some(l) = project.layouts.iter_mut().find(|l| l.name == *name) else {
+                return err(format!("no layout named {name:?}; layouts: {}", project.layout_names()));
+            };
+            l.name = to.clone();
+            if project.active_layout.as_deref() == Some(name) {
+                project.active_layout = Some(to.clone());
+            }
+            for n in project.nodes.values_mut() {
+                if let Some(o) = n.overrides.remove(name) {
+                    n.overrides.insert(to.clone(), o);
+                }
+            }
+        }
+        Command::SetActiveLayout { name } => match name.as_deref() {
+            None | Some("base") => project.active_layout = None,
+            Some(n) => {
+                if project.layout(n).is_none() {
+                    return err(format!("no layout named {n:?}; layouts: {}", project.layout_names()));
+                }
+                project.active_layout = Some(n.to_string());
+            }
+        },
+        Command::SetOverride { node, layout, param, value } => {
+            let id = resolve(project, node)?;
+            if project.layout(layout).is_none() {
+                return err(format!("no layout named {layout:?}; layouts: {}", project.layout_names()));
+            }
+            let mut value = value.clone();
+            if let Param::Animated { keys } = &mut value {
+                prepare_keys(keys);
+            }
+            check_param(catalog, &project.nodes[&id], param, &value)?;
+            project.nodes.get_mut(&id).unwrap().set_effective(Some(layout), param, value);
+        }
+        Command::ClearOverride { node, layout, param } => {
+            let id = resolve(project, node)?;
+            let n = project.nodes.get_mut(&id).unwrap();
+            let removed = n.overrides.get_mut(layout).and_then(|o| o.remove(param));
+            if removed.is_none() {
+                return err(format!("{id}.{param} has no override in layout {layout:?}"));
+            }
+            if n.overrides.get(layout).is_some_and(|o| o.is_empty()) {
+                n.overrides.remove(layout);
+            }
         }
         Command::Batch { commands } => {
             for (i, c) in commands.iter().enumerate() {

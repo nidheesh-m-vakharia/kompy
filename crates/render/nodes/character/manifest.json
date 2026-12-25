@@ -1,0 +1,100 @@
+{
+  "kind": "character",
+  "label": "Character",
+  "category": "Generate",
+  "doc": "A character from an SVG character sheet: pick a pose, mouth shape and blink, rotate parts around their pivots. Rasterized at the size it is shown, so close-ups stay sharp. Sheet conventions (group ids): poses/pose_<name>, mouths/mouth_<name>, eyes_open/eyes_closed, pivot_<part> and contact_<name> circles. Other layers follow a contact point with a Transform's Follow param (\"node:point\"). See assets/sample_character.svg.",
+  "source": "character",
+  "params": [
+    {
+      "name": "file",
+      "label": "Sheet",
+      "type": "file",
+      "default": ""
+    },
+    {
+      "name": "pose",
+      "label": "Pose",
+      "type": "string",
+      "default": "",
+      "doc": "A pose name from the sheet; empty uses the first."
+    },
+    {
+      "name": "mouth",
+      "label": "Mouth",
+      "type": "string",
+      "default": "",
+      "doc": "A mouth shape (viseme) from the sheet; empty uses the first."
+    },
+    {
+      "name": "blink",
+      "label": "Blink",
+      "type": "float",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "doc": "0 open, 1 closed (closed from 0.5)."
+    },
+    {
+      "name": "zoom",
+      "label": "Scale",
+      "type": "float",
+      "min": 0.01,
+      "max": 100,
+      "default": 1
+    },
+    {
+      "name": "position",
+      "label": "Position",
+      "type": "point",
+      "default": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "part_1",
+      "label": "Part 1",
+      "type": "string",
+      "default": "",
+      "doc": "A part to rotate (group id with a pivot_<part> circle)."
+    },
+    {
+      "name": "angle_1",
+      "label": "Angle 1",
+      "type": "float",
+      "default": 0
+    },
+    {
+      "name": "part_2",
+      "label": "Part 2",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "name": "angle_2",
+      "label": "Angle 2",
+      "type": "float",
+      "default": 0
+    },
+    {
+      "name": "part_3",
+      "label": "Part 3",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "name": "angle_3",
+      "label": "Angle 3",
+      "type": "float",
+      "default": 0
+    }
+  ],
+  "passes": [
+    {
+      "entry": "main",
+      "inputs": [
+        "media"
+      ]
+    }
+  ]
+}

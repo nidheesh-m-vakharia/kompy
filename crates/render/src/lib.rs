@@ -1,5 +1,6 @@
 //! Kompy's GPU side: graph evaluation, effect shaders and caching.
 
+pub mod character;
 mod display;
 mod gpu;
 pub mod kinds;

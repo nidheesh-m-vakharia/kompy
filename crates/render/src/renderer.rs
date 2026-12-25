@@ -40,6 +40,7 @@ pub struct Rendered {
     pub signature: u64,
 }
 
+#[derive(Clone, Copy)]
 pub struct RenderRequest<'a> {
     pub project: &'a Project,
     /// Project folder, for resolving relative media paths.
@@ -157,6 +158,11 @@ impl Renderer {
 
     /// Renders a node at a frame and submits the GPU work.
     pub fn render(&mut self, req: &RenderRequest) -> Result<Rendered> {
+        // An active layout renders at its size with its overrides applied.
+        if let Some(layout) = req.project.active() {
+            let resolved = req.project.for_layout(Some(layout)).map_err(|e| anyhow!(e))?;
+            return self.render(&RenderRequest { project: &resolved, ..*req });
+        }
         let node = req
             .project
             .find(req.node)
@@ -228,8 +234,19 @@ impl Renderer {
 
         let kind = &self.kinds[&node.kind];
         let frame = req.frame as f64;
-        let values: BTreeMap<String, Value> =
+        let mut values: BTreeMap<String, Value> =
             kind.spec.params.iter().map(|p| (p.name.clone(), node.param_at(&p.name, frame).unwrap_or(p.default.clone()))).collect();
+        // `follow` ("character:point") pins the translate to a character's
+        // contact point at this frame (translate is then an offset from it).
+        if let Some(target) = values.get("follow").and_then(Value::as_str).filter(|f| !f.is_empty()).map(String::from) {
+            let (who, point) = target.split_once(':').ok_or_else(|| {
+                anyhow!("follow {target:?} on {} must be \"node:point\", e.g. \"hero:hand_r\"", node.id)
+            })?;
+            let at = self.contact_point(req.project, req.dir, who, point, req.frame)?;
+            let base = values.get("translate").and_then(Value::as_vec2).unwrap_or([0.0, 0.0]);
+            values.insert("translate".into(), Value::Vec2([base[0] + at[0], base[1] + at[1]]));
+        }
+        let kind = &self.kinds[&node.kind];
 
         let host = match kind.source {
             Some(source) => Some(self.prepare_source(source, req.dir, node, &values, req.frame, req.scale, (w, h))?),

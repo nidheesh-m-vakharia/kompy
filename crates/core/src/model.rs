@@ -137,6 +137,10 @@ pub struct Node {
     pub time: Option<TimeRange>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bypass: bool,
+    /// Per-layout param values that replace the base ones in that layout
+    /// (layout name -> param name -> value).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, BTreeMap<String, Param>>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -146,6 +150,43 @@ fn is_false(b: &bool) -> bool {
 impl Node {
     pub fn param_at(&self, name: &str, frame: f64) -> Option<Value> {
         self.params.get(name).map(|p| p.value_at(frame))
+    }
+
+    /// The param as seen in `layout`: its override there, else the base.
+    pub fn effective(&self, layout: Option<&str>, name: &str) -> Option<&Param> {
+        layout.and_then(|l| self.overrides.get(l)).and_then(|o| o.get(name)).or_else(|| self.params.get(name))
+    }
+
+    /// Whether `name` has an override in `layout`.
+    pub fn is_overridden(&self, layout: Option<&str>, name: &str) -> bool {
+        layout.and_then(|l| self.overrides.get(l)).is_some_and(|o| o.contains_key(name))
+    }
+
+    /// Mutable access to the param as edited in `layout`: in a layout, the
+    /// first edit copies the base value into an override (copy on write).
+    pub fn effective_mut(&mut self, layout: Option<&str>, name: &str) -> Option<&mut Param> {
+        match layout {
+            None => self.params.get_mut(name),
+            Some(l) => {
+                if !self.is_overridden(Some(l), name) {
+                    let base = self.params.get(name)?.clone();
+                    self.overrides.entry(l.to_string()).or_default().insert(name.to_string(), base);
+                }
+                self.overrides.get_mut(l).and_then(|o| o.get_mut(name))
+            }
+        }
+    }
+
+    /// Sets the param as edited in `layout` (an override there, else base).
+    pub fn set_effective(&mut self, layout: Option<&str>, name: &str, value: Param) {
+        match layout {
+            None => {
+                self.params.insert(name.to_string(), value);
+            }
+            Some(l) => {
+                self.overrides.entry(l.to_string()).or_default().insert(name.to_string(), value);
+            }
+        }
     }
 
     pub fn visible_at(&self, frame: i64) -> bool {
@@ -162,11 +203,33 @@ pub struct Project {
     /// Named times (e.g. `doc_lands`), by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<String, Marker>,
+    /// Extra output formats (e.g. a 9:16 "vertical" next to the base 16:9
+    /// set in `settings`). Nodes can override params per layout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<Layout>,
+    /// The layout being edited and viewed; `None` is the base format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_layout: Option<String>,
+}
+
+/// A named output format. The base format is `settings.width/height`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { schema: SCHEMA_VERSION, settings: Settings::default(), nodes: BTreeMap::new(), markers: BTreeMap::new() }
+        Self {
+            schema: SCHEMA_VERSION,
+            settings: Settings::default(),
+            nodes: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            layouts: Vec::new(),
+            active_layout: None,
+        }
     }
 }
 
@@ -249,6 +312,50 @@ impl Project {
     /// Frame of a named marker.
     pub fn marker_frame(&self, name: &str) -> Option<i64> {
         self.markers.get(name).map(|m| m.frame)
+    }
+
+    pub fn layout(&self, name: &str) -> Option<&Layout> {
+        self.layouts.iter().find(|l| l.name == name)
+    }
+
+    /// The active layout's name, if it exists.
+    pub fn active(&self) -> Option<&str> {
+        self.active_layout.as_deref().filter(|n| self.layout(n).is_some())
+    }
+
+    pub fn layout_names(&self) -> String {
+        let mut v = vec!["base".to_string()];
+        v.extend(self.layouts.iter().map(|l| l.name.clone()));
+        v.join(", ")
+    }
+
+    /// The project as `layout` renders it: that layout's size, and every
+    /// node's overrides merged into its params. `None` (or "base") is the
+    /// base format. The result has no active layout (it is already applied).
+    pub fn for_layout(&self, layout: Option<&str>) -> Result<Project, String> {
+        let mut p = self.clone();
+        p.active_layout = None;
+        let Some(name) = layout.filter(|n| *n != "base") else { return Ok(p) };
+        let l = self.layout(name).ok_or_else(|| format!("no layout named {name:?}; layouts: {}", self.layout_names()))?;
+        p.settings.width = l.width;
+        p.settings.height = l.height;
+        for n in p.nodes.values_mut() {
+            if let Some(o) = n.overrides.get(name) {
+                for (k, v) in o {
+                    n.params.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        Ok(p)
+    }
+
+    /// The project as its active layout renders it (borrowed when the base
+    /// format is active).
+    pub fn resolved(&self) -> std::borrow::Cow<'_, Project> {
+        match self.active() {
+            None => std::borrow::Cow::Borrowed(self),
+            Some(name) => std::borrow::Cow::Owned(self.for_layout(Some(name)).expect("active layout exists")),
+        }
     }
 
     /// Everything except the nodes: the part undo snapshots as a whole.

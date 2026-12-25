@@ -36,6 +36,7 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     let mode = ws.mode;
     let agent_sock = ws.agent.as_ref().map(|a| a.socket.display().to_string());
     let progress = ws.export_progress.map(|(_, d, t)| (d, t));
+    let layouts = layout_menu(ws, cx);
     let mode_button = |id: &'static str, icon: &str, m: ViewMode, tip: &'static str| {
         Button::new(id)
             .ghost()
@@ -75,6 +76,7 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
                 )
                 .child(div().text_color(theme::gray(8)).child("/"))
                 .child(div().text_color(theme::gray(11)).child(name))
+                .child(layouts)
                 .when(dirty, |d| d.child(div().size(px(6.0)).rounded_full().bg(theme::gray(10)))),
         )
         .child(
@@ -142,6 +144,45 @@ pub fn titlebar(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
                         .on_click(window.listener_for(&entity, |ws, _, _, cx| ws.save(cx))),
                 ),
         )
+}
+
+/// Layout switcher: base format, extra layouts (e.g. 9:16), add vertical.
+fn layout_menu(ws: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::AnyElement {
+    let entity = cx.entity();
+    let p = &ws.project;
+    let base = ws.session.lock().project().settings.clone();
+    let active = ws.layout().map(String::from);
+    let label = match &active {
+        Some(n) => format!("{n} {}x{}", p.settings.width, p.settings.height),
+        None => format!("base {}x{}", base.width, base.height),
+    };
+    let layouts: Vec<(String, u32, u32)> = p.layouts.iter().map(|l| (l.name.clone(), l.width, l.height)).collect();
+    Button::new("layout-menu")
+        .ghost()
+        .small()
+        .label(label)
+        .dropdown_caret(true)
+        .tooltip("Layouts: one project, a format per platform; edits in a layout only change that layout")
+        .dropdown_menu(move |mut menu, window, _| {
+        let ent = entity.clone();
+        menu = menu.item(
+            gpui_component::menu::PopupMenuItem::new(format!("base {}x{}", base.width, base.height))
+                .checked(active.is_none())
+                .on_click(window.listener_for(&ent, |ws, _, _, cx| ws.set_layout(None, cx))),
+        );
+        for (name, w, h) in &layouts {
+            let n = name.clone();
+            menu = menu.item(
+                gpui_component::menu::PopupMenuItem::new(format!("{name} {w}x{h}"))
+                    .checked(active.as_deref() == Some(name.as_str()))
+                    .on_click(window.listener_for(&ent, move |ws, _, _, cx| ws.set_layout(Some(n.clone()), cx))),
+            );
+        }
+        menu.separator().item(
+            gpui_component::menu::PopupMenuItem::new("Add vertical 9:16 layout").on_click(window.listener_for(&ent, |ws, _, _, cx| ws.add_vertical_layout(cx))),
+        )
+    })
+    .into_any_element()
 }
 
 pub fn left(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {

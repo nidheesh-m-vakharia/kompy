@@ -4,13 +4,74 @@
   "category": "Transform",
   "doc": "Moves, rotates and scales its input around an anchor. Anchor is an offset from the frame center, in pixels.",
   "maskable": true,
-  "inputs": [{ "name": "source", "label": "Source" }],
-  "params": [
-    { "name": "translate", "label": "Position", "type": "point", "default": [0, 0] },
-    { "name": "rotate", "label": "Rotation", "type": "float", "min": -36000, "max": 36000, "default": 0, "doc": "Degrees, clockwise." },
-    { "name": "scale_xy", "label": "Scale", "type": "point", "default": [1, 1], "doc": "Factors per axis; 1 is unchanged." },
-    { "name": "anchor", "label": "Anchor", "type": "point", "default": [0, 0] },
-    { "name": "filtering", "label": "Filtering", "type": "enum", "options": ["bilinear", "nearest"], "default": "bilinear" }
+  "inputs": [
+    {
+      "name": "source",
+      "label": "Source"
+    }
   ],
-  "passes": [{ "entry": "main", "inputs": ["source"] }]
+  "params": [
+    {
+      "name": "translate",
+      "label": "Position",
+      "type": "point",
+      "default": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "rotate",
+      "label": "Rotation",
+      "type": "float",
+      "min": -36000,
+      "max": 36000,
+      "default": 0,
+      "doc": "Degrees, clockwise."
+    },
+    {
+      "name": "scale_xy",
+      "label": "Scale",
+      "type": "point",
+      "default": [
+        1,
+        1
+      ],
+      "doc": "Factors per axis; 1 is unchanged."
+    },
+    {
+      "name": "anchor",
+      "label": "Anchor",
+      "type": "point",
+      "default": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "filtering",
+      "label": "Filtering",
+      "type": "enum",
+      "options": [
+        "bilinear",
+        "nearest"
+      ],
+      "default": "bilinear"
+    },
+    {
+      "name": "follow",
+      "label": "Follow",
+      "type": "string",
+      "default": "",
+      "doc": "Pin Position to a character contact point, as \"node:point\" (e.g. \"hero:hand_r\"); Position becomes an offset from it."
+    }
+  ],
+  "passes": [
+    {
+      "entry": "main",
+      "inputs": [
+        "source"
+      ]
+    }
+  ]
 }

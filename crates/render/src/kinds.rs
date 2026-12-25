@@ -48,6 +48,8 @@ pub enum Source {
     Light3d,
     /// 3D: renders a scene into an image.
     Render3d,
+    /// A posed SVG character sheet, rasterized at its displayed size.
+    Character,
 }
 
 impl Source {
@@ -89,6 +91,7 @@ fn source_fields(source: Option<Source>) -> &'static [(&'static str, FieldTy)] {
         // 0 = sRGB, 1 = BT.709, 2 = linear (resolved from the colorspace param).
         Some(Source::Video) => &[("media_transfer", FieldTy::I32)],
         Some(Source::Mesh3d | Source::Light3d | Source::Render3d) => &[],
+        Some(Source::Character) => &[],
         None => &[],
     }
 }

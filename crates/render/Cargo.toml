@@ -18,6 +18,8 @@ serde_json.workspace = true
 half.workspace = true
 cosmic-text = "0.19"
 resvg = "0.51"
+roxmltree = "0.21"
+svgtypes = "0.16"
 
 [dev-dependencies]
 tempfile.workspace = true

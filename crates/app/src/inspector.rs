@@ -161,7 +161,7 @@ fn param_row(ws: &mut Workspace, n: &Node, spec: &ParamSpec, window: &mut Window
             return div()
                 .flex()
                 .flex_col()
-                .child(r.child(picker).child(div().flex_1()).child(key_button(ws, n, spec, window, cx)))
+                .child(override_badge(ws, n, spec, r.child(picker).child(div().flex_1()), window, cx).child(key_button(ws, n, spec, window, cx)))
                 .child(
                     div()
                         .flex()
@@ -220,13 +220,67 @@ fn param_row(ws: &mut Workspace, n: &Node, spec: &ParamSpec, window: &mut Window
                     move |_, _, _, cx| choose_file(node.clone(), name.clone(), cx),
                 )))
         }
+        ParamType::String if n.kind == "character" && character_choices(ws, n, &spec.name).is_some() => {
+            // Poses, mouth shapes and parts come from the character sheet.
+            let options = character_choices(ws, n, &spec.name).unwrap_or_default();
+            let current = value.as_str().unwrap_or("").to_string();
+            let (node, name) = (n.id.clone(), spec.name.clone());
+            let ent = entity.clone();
+            r.child(
+                Button::new(gpui::SharedString::from(format!("char-{}-{}", n.id, spec.name)))
+                    .outline()
+                    .small()
+                    .flex_1()
+                    .label(if current.is_empty() { "(default)".to_string() } else { current.clone() })
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, window, _| {
+                        for o in std::iter::once(String::new()).chain(options.iter().cloned()) {
+                            let (node, name, opt) = (node.clone(), name.clone(), o.clone());
+                            let label = if o.is_empty() { "(default)".to_string() } else { o.clone() };
+                            menu = menu.item(PopupMenuItem::new(label).checked(o == current).on_click(window.listener_for(
+                                &ent,
+                                move |ws, _, _, cx| {
+                                    ws.apply(
+                                        Command::SetParam { node: node.clone(), param: name.clone(), value: Param::Static(Value::String(opt.clone())) },
+                                        None,
+                                        cx,
+                                    );
+                                },
+                            )));
+                        }
+                        menu.max_h(px(360.0))
+                    }),
+            )
+        }
         ParamType::String => {
             let input = ws.text_input(&n.id, &spec.name, window, cx);
             r.child(div().flex_1().child(Input::new(&input).small()))
         }
         ParamType::Path => r.child(div().text_color(theme::gray(10)).child(format!("{} points", value.as_path().map_or(0, |p| p.points.len())))),
     };
+    let r = override_badge(ws, n, spec, r, window, cx);
     if keyable { r.child(key_button(ws, n, spec, window, cx)).into_any_element() } else { r.into_any_element() }
+}
+
+/// In a layout, an overridden param shows a dot and a reset button.
+fn override_badge(ws: &Workspace, n: &Node, spec: &ParamSpec, r: gpui::Div, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Div {
+    let Some(layout) = ws.layout().map(String::from) else { return r };
+    if !n.is_overridden(Some(&layout), &spec.name) {
+        return r;
+    }
+    let (node, param) = (n.id.clone(), spec.name.clone());
+    let entity = cx.entity();
+    r.child(div().size(px(6.0)).flex_none().rounded_full().bg(theme::gray(12)))
+        .child(
+            Button::new(gpui::SharedString::from(format!("reset-{}-{}", n.id, spec.name)))
+                .ghost()
+                .xsmall()
+                .icon(theme::ricon("undo"))
+                .tooltip(format!("Overridden in {layout}; reset to the base value"))
+                .on_click(window.listener_for(&entity, move |ws, _, _, cx| {
+                    ws.apply(Command::ClearOverride { node: node.clone(), layout: layout.clone(), param: param.clone() }, None, cx);
+                })),
+        )
 }
 
 /// Native file picker; stores the path relative to the project.
@@ -421,4 +475,20 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
         n => vec![div().p_3().text_color(theme::gray(10)).child(format!("{n} nodes selected")).into_any_element()],
     };
     div().id("inspector").size_full().flex().flex_col().bg(theme::gray(2)).border_l_1().border_color(theme::gray(4)).overflow_y_scroll().pb_4().children(body)
+}
+
+/// Choices for a character node's pose, mouth or part params, from its sheet.
+fn character_choices(ws: &Workspace, n: &Node, param: &str) -> Option<Vec<String>> {
+    let file = n.param_at("file", 0.0)?.as_str()?.to_string();
+    if file.is_empty() {
+        return None;
+    }
+    let path = kompy_render::resolve_media(ws.dir().as_deref(), &file);
+    let sheet = kompy_render::character::inspect(&std::fs::read_to_string(path).ok()?).ok()?;
+    match param {
+        "pose" => Some(sheet.poses),
+        "mouth" => Some(sheet.mouths),
+        p if p.starts_with("part_") => Some(sheet.pivots),
+        _ => None,
+    }
 }
