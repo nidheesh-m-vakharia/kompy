@@ -22,6 +22,9 @@ impl AssetSource for Assets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut v: Vec<SharedString> = EMBEDDED.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| (*p).into()).collect();
+        if "brand/logo.svg".starts_with(path) {
+            v.push("brand/logo.svg".into());
+        }
         // Our overrides replace the library's icons of the same path.
         let ours: std::collections::HashSet<SharedString> = v.iter().cloned().collect();
         v.extend(gpui_component_assets::Assets.list(path)?.into_iter().filter(|p| !ours.contains(p)));
