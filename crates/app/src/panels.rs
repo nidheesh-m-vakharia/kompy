@@ -191,7 +191,8 @@ pub fn left(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let body = match tab {
         0 => layers(ws, cx).into_any_element(),
         1 => library(ws, cx).into_any_element(),
-        _ => assets(ws, window, cx).into_any_element(),
+        2 => assets(ws, window, cx).into_any_element(),
+        _ => crate::effects_panel::list(ws, window, cx).into_any_element(),
     };
     div()
         .size_full()
@@ -209,6 +210,7 @@ pub fn left(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
                     .child(Tab::new().label("Layers"))
                     .child(Tab::new().label("Nodes"))
                     .child(Tab::new().label("Assets"))
+                    .child(Tab::new().label("Effects"))
                     .on_click(window.listener_for(&entity, |ws, ix: &usize, _, cx| {
                         ws.left_tab = *ix;
                         cx.notify();

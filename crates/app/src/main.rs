@@ -6,6 +6,7 @@ mod comments;
 mod audio_lanes;
 mod audio_playback;
 mod curves;
+mod effects_panel;
 mod export_ui;
 mod graph;
 mod inspector;
@@ -49,6 +50,8 @@ fn main() {
     perf::mark_launch();
     env_logger::init();
     let dir: Option<PathBuf> = std::env::args().nth(1).map(Into::into);
+    // Effect files in the project's effects/ folder become node kinds too.
+    kompy_render::fx::registry().set_project_dir(dir.as_deref());
     // The catalog comes from the embedded node manifests; it needs no GPU.
     let catalog = match kompy_render::kinds::load_kinds() {
         Ok(kinds) => Arc::new(kompy_render::kinds::catalog_of(&kinds)),

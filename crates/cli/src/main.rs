@@ -29,6 +29,16 @@ const USAGE: &str = "usage:
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A project's effects/ folder holds node kinds of its own: load them
+    // before any catalog is built.
+    let project = match args.first().map(String::as_str) {
+        Some("render" | "export" | "contact-sheet" | "check") => args.get(1).cloned(),
+        Some("mcp") => flag(&args, "--headless").or_else(|| flag(&args, "--project")).map(String::from),
+        _ => None,
+    };
+    if let Some(dir) = project.filter(|d| !d.starts_with("--")) {
+        kompy_render::fx::registry().set_project_dir(Some(std::path::Path::new(&dir)));
+    }
     match args.first().map(String::as_str) {
         Some("render") => render(&args[1..]),
         Some("export") => export(&args[1..]),
