@@ -14,6 +14,7 @@ mod theme;
 mod timeline;
 mod toolbar;
 mod viewer;
+mod viewer_tools;
 mod workspace;
 
 use std::path::PathBuf;

@@ -113,6 +113,8 @@ pub struct Workspace {
     pub left_tab: usize,
     /// Timeline keyframe selection, gestures and curve-editor view.
     pub tl: crate::timeline::TimelineState,
+    /// On-canvas viewer tools (see viewer_tools).
+    pub tools: crate::viewer_tools::Tools,
     /// Export dialog state, the shared export manager (agents use it too),
     /// and (job, done, total) while an export runs.
     pub export_form: Option<crate::export_ui::ExportForm>,
@@ -188,6 +190,7 @@ impl Workspace {
             viewer_bounds: Rc::new(Cell::new(Bounds::default())),
             left_tab: 0,
             tl: crate::timeline::TimelineState::new(cx),
+            tools: Default::default(),
             export_form: None,
             exports: Default::default(),
             export_progress: None,
@@ -864,6 +867,10 @@ impl Workspace {
         if m.platform || m.control || m.alt {
             return;
         }
+        if crate::viewer_tools::key_down(self, ev, cx) {
+            return;
+        }
+        let m = &ev.keystroke.modifiers;
         match ev.keystroke.key.as_str() {
             "backspace" | "delete" => self.delete_selection(cx),
             "space" => {
@@ -919,6 +926,9 @@ impl Workspace {
 
     pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if crate::timeline::on_mouse_move(self, ev, cx) {
+            return;
+        }
+        if crate::viewer_tools::mouse_move(self, ev, cx) {
             return;
         }
         match &mut self.drag {
@@ -987,6 +997,9 @@ impl Workspace {
 
     pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if crate::timeline::on_mouse_up(self, ev, cx) {
+            return;
+        }
+        if crate::viewer_tools::mouse_up(self, ev, cx) {
             return;
         }
         let drag = std::mem::take(&mut self.drag);
