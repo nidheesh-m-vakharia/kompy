@@ -5,6 +5,7 @@ mod gpu;
 pub mod kinds;
 mod readback;
 mod renderer;
+pub mod sources;
 
 pub use display::{DisplayTransform, ViewerTarget};
 pub use gpu::Gpu;

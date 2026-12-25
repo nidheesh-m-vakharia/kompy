@@ -14,6 +14,8 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 half.workspace = true
+cosmic-text = "0.19"
+resvg = "0.51"
 
 [dev-dependencies]
 tempfile.workspace = true

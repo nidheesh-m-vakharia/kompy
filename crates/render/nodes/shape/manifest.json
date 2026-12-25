@@ -1,0 +1,23 @@
+{
+  "kind": "shape",
+  "label": "Shape",
+  "category": "Generate",
+  "doc": "A vector shape with fill and stroke, drawn with exact signed distances on the GPU. Position and path points are in pixels from the frame center. Paths are filled as closed (even-odd).",
+  "source": "shape",
+  "params": [
+    { "name": "shape", "label": "Shape", "type": "enum", "options": ["rectangle", "ellipse", "polygon", "star", "path"], "default": "rectangle" },
+    { "name": "dimensions", "label": "Size", "type": "point", "default": [400, 300] },
+    { "name": "position", "label": "Position", "type": "point", "default": [0, 0] },
+    { "name": "rotation", "label": "Rotation", "type": "float", "min": -36000, "max": 36000, "default": 0, "doc": "Degrees, clockwise." },
+    { "name": "corner_radius", "label": "Corner radius", "type": "float", "min": 0, "max": 10000, "default": 0 },
+    { "name": "sides", "label": "Sides / points", "type": "int", "min": 3, "max": 64, "default": 5 },
+    { "name": "inner_radius", "label": "Star inner radius", "type": "float", "min": 0, "max": 1, "default": 0.5 },
+    { "name": "path", "label": "Path", "type": "path", "default": { "points": [], "closed": true } },
+    { "name": "fill", "label": "Fill", "type": "bool", "default": true },
+    { "name": "fill_color", "label": "Fill color", "type": "color", "default": [1, 1, 1, 1] },
+    { "name": "stroke", "label": "Stroke", "type": "bool", "default": false },
+    { "name": "stroke_color", "label": "Stroke color", "type": "color", "default": [0, 0, 0, 1] },
+    { "name": "stroke_width", "label": "Stroke width", "type": "float", "min": 0, "max": 1000, "default": 4 }
+  ],
+  "passes": [{ "entry": "main" }]
+}

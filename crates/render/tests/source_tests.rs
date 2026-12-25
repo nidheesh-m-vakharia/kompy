@@ -1,0 +1,333 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command as Proc;
+
+use kompy_core::*;
+use kompy_media::Pixels;
+use kompy_render::{Encoding, Gpu, Readback, RenderRequest, Renderer};
+
+struct T {
+    r: Renderer,
+    rb: Readback,
+    s: Session,
+}
+
+fn setup(w: u32, h: u32) -> T {
+    let gpu = Gpu::headless().expect("GPU");
+    let r = Renderer::new(gpu.clone()).unwrap();
+    let rb = Readback::new(&gpu);
+    let mut s = Session::new(r.catalog().clone());
+    s.apply(Command::SetSettings { settings: Settings { width: w, height: h, ..Default::default() } }, Actor::User).unwrap();
+    T { r, rb, s }
+}
+
+impl T {
+    fn add(&mut self, kind: &str, id: &str, params: Vec<(&str, Value)>, inputs: &[(&str, &str)]) {
+        self.s
+            .apply(
+                Command::AddNode {
+                    kind: kind.into(),
+                    id: Some(id.into()),
+                    name: None,
+                    position: None,
+                    params: params.into_iter().map(|(k, v)| (k.to_string(), Param::Static(v))).collect(),
+                    inputs: inputs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>(),
+                },
+                Actor::User,
+            )
+            .unwrap();
+    }
+
+    fn render_at(&mut self, node: &str, frame: i64, dir: Option<&Path>, enc: Encoding) -> Pixels {
+        let out = self.r.render(&RenderRequest { project: self.s.project(), dir, node, frame, scale: 1.0 }).unwrap();
+        self.rb.read(self.r.gpu(), &out.tex, enc).unwrap()
+    }
+
+    fn render(&mut self, node: &str) -> Pixels {
+        self.render_at(node, 0, None, Encoding::LinearPremultiplied)
+    }
+}
+
+fn a(px: &Pixels, x: u32, y: u32) -> f32 {
+    px.pixel(x, y)[3]
+}
+
+fn pt(x: f64, y: f64) -> Value {
+    Value::Vec2([x, y])
+}
+
+#[test]
+fn rect_mask_feather_is_symmetric_about_the_edge() {
+    let mut t = setup(128, 64);
+    // 64 px wide rect centered: edges at x = 32 and x = 96 (pixel space).
+    t.add("rect_mask", "m", vec![("dimensions", pt(64.0, 40.0)), ("feather", Value::Number(16.0))], &[]);
+    let px = t.render("m");
+    assert!(a(&px, 64, 32) > 0.99, "center {}", a(&px, 64, 32));
+    assert!(a(&px, 2, 32) < 0.01, "outside {}", a(&px, 2, 32));
+    // Pixel 95 has its center at 95.5: 0.5 px inside the edge.
+    let edge = a(&px, 95, 32);
+    assert!((edge - 0.53).abs() < 0.03, "edge {edge}");
+    // Symmetric: centers 4.5 px inside (91.5) and outside (100.5) sum to 1.
+    let (inside, outside) = (a(&px, 91, 32), a(&px, 100, 32));
+    assert!((inside + outside - 1.0).abs() < 0.02, "{inside} + {outside}");
+    // RGB is premultiplied white.
+    let p = px.pixel(91, 32);
+    assert!((p[0] - p[3]).abs() < 1e-3);
+}
+
+#[test]
+fn mask_invert_expansion_and_combine() {
+    let mut t = setup(128, 64);
+    t.add("rect_mask", "inv", vec![("dimensions", pt(64.0, 40.0)), ("invert", Value::Bool(true))], &[]);
+    let px = t.render("inv");
+    assert!(a(&px, 64, 32) < 0.01 && a(&px, 2, 2) > 0.99);
+
+    // Expansion of 8 moves the 50% point from x=96 to x=104.
+    t.add("rect_mask", "grow", vec![("dimensions", pt(64.0, 40.0)), ("expansion", Value::Number(8.0))], &[]);
+    let px = t.render("grow");
+    assert!(a(&px, 102, 32) > 0.99 && a(&px, 106, 32) < 0.01);
+
+    // Left rect (x in [16, 64)) and right rect (x in [48, 112)).
+    t.add("rect_mask", "left", vec![("position", pt(-24.0, 0.0)), ("dimensions", pt(48.0, 64.0))], &[]);
+    for (mode, inside_only_left, overlap, only_right) in
+        [("add", 1.0, 1.0, 1.0), ("subtract", 1.0, 0.0, 0.0), ("intersect", 0.0, 1.0, 0.0), ("difference", 1.0, 0.0, 1.0)]
+    {
+        let id = format!("right_{mode}");
+        t.add(
+            "rect_mask",
+            &id,
+            vec![("position", pt(16.0, 0.0)), ("dimensions", pt(64.0, 64.0)), ("mode", Value::String(mode.into()))],
+            &[("mask", "left")],
+        );
+        let px = t.render(&id);
+        assert!((a(&px, 30, 32) - inside_only_left).abs() < 0.01, "{mode} left");
+        assert!((a(&px, 56, 32) - overlap).abs() < 0.01, "{mode} overlap");
+        assert!((a(&px, 100, 32) - only_right).abs() < 0.01, "{mode} right");
+    }
+}
+
+#[test]
+fn ellipse_and_bezier_masks_match_their_geometry() {
+    let mut t = setup(128, 128);
+    t.add("ellipse_mask", "e", vec![("dimensions", pt(80.0, 40.0))], &[]);
+    let px = t.render("e");
+    assert!(a(&px, 64, 64) > 0.99);
+    assert!(a(&px, 64, 90) < 0.01, "above/below the 20 px semi-axis");
+    assert!(a(&px, 100, 64) > 0.99 && a(&px, 108, 64) < 0.01, "40 px semi-axis");
+
+    // A square bezier path equals a square rect mask.
+    let p = |id: &str, x: f64, y: f64| PathPoint { id: id.into(), pos: [x, y], in_handle: [0.0; 2], out_handle: [0.0; 2] };
+    let square = BezierPath { closed: true, points: vec![p("a", -30.0, -20.0), p("b", 30.0, -20.0), p("c", 30.0, 20.0), p("d", -30.0, 20.0)] };
+    t.add("bezier_mask", "b", vec![("path", Value::Path(square)), ("feather", Value::Number(6.0))], &[]);
+    t.add("rect_mask", "r", vec![("dimensions", pt(60.0, 40.0)), ("feather", Value::Number(6.0))], &[]);
+    let (pb, pr) = (t.render("b"), t.render("r"));
+    let mut max = 0.0f32;
+    for y in 0..128 {
+        for x in 0..128 {
+            max = max.max((a(&pb, x, y) - a(&pr, x, y)).abs());
+        }
+    }
+    assert!(max < 0.02, "bezier vs rect max diff {max}");
+
+    // Curved handles bulge the edge outward.
+    let round = BezierPath {
+        closed: true,
+        points: vec![
+            PathPoint { id: "t".into(), pos: [0.0, -40.0], in_handle: [-22.0, 0.0], out_handle: [22.0, 0.0] },
+            PathPoint { id: "r".into(), pos: [40.0, 0.0], in_handle: [0.0, -22.0], out_handle: [0.0, 22.0] },
+            PathPoint { id: "b".into(), pos: [0.0, 40.0], in_handle: [22.0, 0.0], out_handle: [-22.0, 0.0] },
+            PathPoint { id: "l".into(), pos: [-40.0, 0.0], in_handle: [0.0, 22.0], out_handle: [0.0, -22.0] },
+        ],
+    };
+    t.add("bezier_mask", "circle", vec![("path", Value::Path(round))], &[]);
+    let pc = t.render("circle");
+    // Diagonal at radius 36 (inside a circle of 40, outside the diamond).
+    let d = (36.0f32 / 2f32.sqrt()) as u32;
+    assert!(a(&pc, 64 + d, 64 + d) > 0.9, "{}", a(&pc, 64 + d, 64 + d));
+}
+
+#[test]
+fn shapes_fill_and_stroke() {
+    let mut t = setup(128, 128);
+    t.add(
+        "shape",
+        "s",
+        vec![("dimensions", pt(60.0, 60.0)), ("fill_color", Value::Vec4([1.0, 0.0, 0.0, 0.5]))],
+        &[],
+    );
+    let px = t.render("s");
+    let c = px.pixel(64, 64);
+    assert!((c[0] - 0.5).abs() < 0.01 && (c[3] - 0.5).abs() < 0.01, "premultiplied fill {c:?}");
+    assert!(a(&px, 100, 64) < 0.01);
+
+    t.add(
+        "shape",
+        "ring",
+        vec![
+            ("shape", Value::String("ellipse".into())),
+            ("dimensions", pt(80.0, 80.0)),
+            ("fill", Value::Bool(false)),
+            ("stroke", Value::Bool(true)),
+            ("stroke_width", Value::Number(8.0)),
+            ("stroke_color", Value::Vec4([0.0, 1.0, 0.0, 1.0])),
+        ],
+        &[],
+    );
+    let px = t.render("ring");
+    assert!(a(&px, 64, 64) < 0.01, "hollow");
+    assert!(a(&px, 103, 64) > 0.95, "on the stroke {}", a(&px, 103, 64));
+
+    for shape in ["polygon", "star"] {
+        let id = format!("p_{shape}");
+        t.add("shape", &id, vec![("shape", Value::String(shape.into())), ("dimensions", pt(100.0, 100.0))], &[]);
+        let px = t.render(&id);
+        assert!(a(&px, 64, 64) > 0.99, "{shape} center");
+        assert!(a(&px, 64, 16) > 0.5, "{shape} top vertex at y = -50");
+        assert!(a(&px, 4, 4) < 0.01, "{shape} corner");
+    }
+}
+
+#[test]
+fn text_renders_centered_glyphs() {
+    let mut t = setup(320, 120);
+    t.add(
+        "text",
+        "t",
+        vec![("text", Value::String("Kompy".into())), ("font_size", Value::Number(60.0)), ("position", pt(0.0, 20.0))],
+        &[],
+    );
+    let px = t.render("t");
+    let (mut x0, mut x1, mut total) = (u32::MAX, 0, 0.0);
+    for y in 0..120 {
+        for x in 0..320 {
+            let v = a(&px, x, y);
+            total += v;
+            if v > 0.5 {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+            }
+        }
+    }
+    assert!(total > 200.0, "glyph coverage {total}");
+    let mid = (x0 + x1) as f32 / 2.0;
+    assert!((mid - 160.0).abs() < 6.0, "centered at {mid} ({x0}..{x1})");
+    // Glyphs sit above the baseline at y = 60 + 20.
+    assert!(a(&px, 160, 110) < 0.01);
+}
+
+/// Writes a composite of the generators for eyeballing:
+/// $TMPDIR/kompy_sources_preview.png
+#[test]
+fn preview_composite() {
+    let mut t = setup(480, 270);
+    t.add("solid", "bg", vec![("color", Value::Vec4([0.02, 0.02, 0.03, 1.0]))], &[]);
+    t.add(
+        "shape",
+        "star",
+        vec![
+            ("shape", Value::String("star".into())),
+            ("dimensions", pt(160.0, 160.0)),
+            ("position", pt(-140.0, 10.0)),
+            ("fill_color", Value::Vec4([0.9, 0.5, 0.1, 1.0])),
+            ("stroke", Value::Bool(true)),
+            ("stroke_color", Value::Vec4([1.0, 1.0, 1.0, 1.0])),
+        ],
+        &[],
+    );
+    t.add("merge", "m1", vec![], &[("background", "bg"), ("foreground", "star")]);
+    t.add(
+        "ellipse_mask",
+        "glow",
+        vec![("dimensions", pt(140.0, 90.0)), ("position", pt(130.0, 0.0)), ("feather", Value::Number(50.0))],
+        &[],
+    );
+    t.add("merge", "m2", vec![("mode", Value::String("screen".into()))], &[("background", "m1"), ("foreground", "glow")]);
+    t.add(
+        "text",
+        "title",
+        vec![("text", Value::String("Kompy text".into())), ("font_size", Value::Number(44.0)), ("position", pt(0.0, 110.0))],
+        &[],
+    );
+    t.add("merge", "out", vec![], &[("background", "m2"), ("foreground", "title")]);
+    let px = t.render_at("out", 0, None, Encoding::SrgbStraight);
+    px.save_png(&std::env::temp_dir().join("kompy_sources_preview.png")).unwrap();
+}
+
+#[test]
+fn svg_rasterizes_at_output_size() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("logo.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#ff0000"/></svg>"##,
+    )
+    .unwrap();
+    let mut t = setup(100, 100);
+    t.add("svg", "v", vec![("file", Value::String("logo.svg".into())), ("fit", Value::String("none".into()))], &[]);
+    let px = t.render_at("v", 0, Some(dir.path()), Encoding::LinearPremultiplied);
+    let c = px.pixel(50, 50);
+    assert!(c[0] > 0.98 && c[1] < 0.01 && c[3] > 0.99, "{c:?}");
+    assert!(a(&px, 50, 35) < 0.01, "20 px tall, centered");
+    assert!(a(&px, 25, 50) < 0.01 && a(&px, 34, 50) > 0.99, "40 px wide");
+    // Fit scales the vector to the frame width.
+    t.add("svg", "f", vec![("file", Value::String("logo.svg".into()))], &[]);
+    let px = t.render_at("f", 0, Some(dir.path()), Encoding::LinearPremultiplied);
+    assert!(a(&px, 1, 50) > 0.99 && a(&px, 50, 20) < 0.01);
+}
+
+fn make_red_blue_clip(dir: &Path) {
+    // 1 s red then 1 s blue at 10 fps, stored losslessly.
+    let ok = Proc::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-filter_complex"])
+        .arg("color=c=red:s=32x32:r=10:d=1[a];color=c=blue:s=32x32:r=10:d=1[b];[a][b]concat=n=2:v=1")
+        .args(["-c:v", "png"])
+        .arg(dir.join("rb.mov"))
+        .status()
+        .expect("ffmpeg must be installed");
+    assert!(ok.success());
+}
+
+#[test]
+fn video_maps_project_frames_to_source_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    make_red_blue_clip(dir.path());
+    let mut t = setup(32, 32);
+    let mut settings = t.s.project().settings.clone();
+    settings.frame_rate = Rational::new(10, 1);
+    t.s.apply(Command::SetSettings { settings }, Actor::User).unwrap();
+    t.add("video", "v", vec![("file", Value::String("rb.mov".into())), ("colorspace", Value::String("srgb".into()))], &[]);
+    let at = |t: &mut T, f| t.render_at("v", f, Some(dir.path()), Encoding::LinearPremultiplied).pixel(16, 16);
+    let red = |c: [f32; 4]| c[0] > 0.9 && c[2] < 0.05;
+    let blue = |c: [f32; 4]| c[2] > 0.9 && c[0] < 0.05;
+    // Project at 10 fps: 1:1.
+    assert!(red(at(&mut t, 5)));
+    assert!(blue(at(&mut t, 15)));
+    assert!(red(at(&mut t, 3)), "seek back");
+    // Project at 20 fps: source frame = floor(f / 2).
+    let mut settings = t.s.project().settings.clone();
+    settings.frame_rate = Rational::new(20, 1);
+    t.s.apply(Command::SetSettings { settings }, Actor::User).unwrap();
+    assert!(red(at(&mut t, 19)));
+    assert!(blue(at(&mut t, 21)));
+    // Layer offset 10: source frame 0 lands on project frame 10.
+    t.s.apply(Command::SetTimeRange { node: "v".into(), time: Some(TimeRange { start: 0, end: 200, offset: 10 }) }, Actor::User)
+        .unwrap();
+    assert!(red(at(&mut t, 29)));
+    assert!(blue(at(&mut t, 31)));
+}
+
+#[test]
+fn image_sequence_steps_through_files() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, rgb) in [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]].iter().enumerate() {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        img.save(dir.path().join(format!("shot.{:04}.png", i + 1))).unwrap();
+    }
+    let mut t = setup(8, 8);
+    t.add("image_sequence", "q", vec![("file", Value::String("shot.####.png".into()))], &[]);
+    let at = |t: &mut T, f| t.render_at("q", f, Some(dir.path()), Encoding::LinearPremultiplied).pixel(4, 4);
+    assert!(at(&mut t, 0)[0] > 0.99);
+    assert!(at(&mut t, 1)[1] > 0.99);
+    assert!(at(&mut t, 2)[2] > 0.99);
+    let e = t.r.render(&RenderRequest { project: t.s.project(), dir: Some(dir.path()), node: "q", frame: 5, scale: 1.0 }).err().unwrap();
+    assert!(format!("{e:#}").contains("shot.0006.png"), "{e:#}");
+}

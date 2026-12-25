@@ -1,0 +1,14 @@
+{
+  "kind": "image_sequence",
+  "label": "Image Sequence",
+  "category": "Input",
+  "doc": "Numbered still images, one per project frame: a pattern such as shot.%04d.png or shot.####.exr. Start frame is the file number shown at the layer's first frame.",
+  "source": "sequence",
+  "params": [
+    { "name": "file", "label": "Pattern", "type": "file", "default": "" },
+    { "name": "start_frame", "label": "Start frame", "type": "int", "min": 0, "max": 99999999, "default": 1 },
+    { "name": "fit", "label": "Fit", "type": "enum", "options": ["fit", "fill", "stretch", "none"], "default": "fit" },
+    { "name": "colorspace", "label": "Color space", "type": "enum", "options": ["auto", "srgb", "linear"], "default": "auto" }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["media"] }]
+}
