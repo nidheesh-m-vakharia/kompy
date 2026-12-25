@@ -1,0 +1,17 @@
+{
+  "kind": "distort",
+  "label": "Distort",
+  "category": "Distort",
+  "doc": "Warps the input. Wave and ripple use frequency and phase; twirl, bulge and ripple act within a radius around the center (an offset from the frame center).",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "mode", "label": "Mode", "type": "enum", "options": ["wave", "twirl", "bulge", "ripple"], "default": "wave" },
+    { "name": "amount", "label": "Amount", "type": "float", "min": -1000, "max": 1000, "default": 20, "doc": "Wave/ripple: displacement in pixels. Twirl: degrees at the center. Bulge: strength (-1..1 typical)." },
+    { "name": "radius", "label": "Radius", "type": "float", "min": 1, "max": 16384, "default": 400 },
+    { "name": "center", "label": "Center", "type": "point", "default": [0, 0] },
+    { "name": "frequency", "label": "Frequency", "type": "float", "min": 0, "max": 1000, "default": 6, "doc": "Cycles across the frame width (wave) or the radius (ripple)." },
+    { "name": "phase", "label": "Phase", "type": "float", "min": -100000, "max": 100000, "default": 0, "doc": "Degrees; animate it to make waves move." }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

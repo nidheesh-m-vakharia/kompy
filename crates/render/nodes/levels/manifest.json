@@ -1,0 +1,17 @@
+{
+  "kind": "levels",
+  "label": "Levels",
+  "category": "Color",
+  "doc": "Remaps input black/white points through a gamma curve to output black/white points, on straight color.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "channel", "label": "Channel", "type": "enum", "options": ["rgb", "red", "green", "blue", "alpha"], "default": "rgb" },
+    { "name": "in_black", "label": "Input black", "type": "float", "min": -1, "max": 2, "default": 0 },
+    { "name": "in_white", "label": "Input white", "type": "float", "min": -1, "max": 4, "default": 1 },
+    { "name": "gamma", "label": "Gamma", "type": "float", "min": 0.05, "max": 10, "default": 1 },
+    { "name": "out_black", "label": "Output black", "type": "float", "min": -1, "max": 2, "default": 0 },
+    { "name": "out_white", "label": "Output white", "type": "float", "min": -1, "max": 4, "default": 1 }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

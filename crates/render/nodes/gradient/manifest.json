@@ -1,0 +1,15 @@
+{
+  "kind": "gradient",
+  "label": "Gradient",
+  "category": "Input",
+  "doc": "Linear or radial gradient between two colors, interpolated in linear light. Points are in project pixels; radial uses start as the center and the distance to end as the radius.",
+  "maskable": true,
+  "params": [
+    { "name": "mode", "label": "Mode", "type": "enum", "options": ["linear", "radial"], "default": "linear" },
+    { "name": "color_a", "label": "Start color", "type": "color", "default": [0, 0, 0, 1] },
+    { "name": "color_b", "label": "End color", "type": "color", "default": [1, 1, 1, 1] },
+    { "name": "start", "label": "Start", "type": "point", "default": [0, 0] },
+    { "name": "end", "label": "End", "type": "point", "default": [1920, 0] }
+  ],
+  "passes": [{ "entry": "main" }]
+}

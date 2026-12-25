@@ -73,6 +73,7 @@ pub struct Renderer {
     kinds: BTreeMap<String, Kind>,
     catalog: Arc<Catalog>,
     pipelines: HashMap<(String, Precision), (wgpu::BindGroupLayout, Vec<wgpu::ComputePipeline>)>,
+    mix_pipelines: HashMap<Precision, wgpu::ComputePipeline>,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
     cache: HashMap<u64, CacheEntry>,
@@ -102,6 +103,7 @@ impl Renderer {
             kinds,
             catalog,
             pipelines: HashMap::new(),
+            mix_pipelines: HashMap::new(),
             sampler,
             dummy,
             cache: HashMap::new(),
@@ -170,7 +172,7 @@ impl Renderer {
             // A bypassed node, or an effect outside its time range, passes
             // its first input through (merge: the background). A source
             // node (no inputs) outside its range is transparent.
-            return match kind.spec.inputs.first().and_then(|p| node.inputs.get(&p.name)) {
+            return match kind.main_input().and_then(|p| node.inputs.get(p)) {
                 Some(link) => {
                     visiting.push(id.to_string());
                     let r = self.eval(req, &link.node.clone(), encoder, visiting);
@@ -244,6 +246,8 @@ impl Renderer {
         });
         let slots = kind.texture_slots();
         let pass_count = kind.passes.len();
+        let maskable = kind.maskable;
+        let main_input = kind.main_input().map(String::from);
         let pass_inputs: Vec<Vec<String>> = kind.passes.iter().map(|p| p.inputs.clone()).collect();
 
         let mut pass_outputs: Vec<Tex> = Vec::new();
@@ -284,14 +288,84 @@ impl Renderer {
             }
             pass_outputs.push(target);
         }
-        let result = pass_outputs.pop().unwrap();
+        let mut result = pass_outputs.pop().unwrap();
         // Intermediates go back to the pool. Later passes in this encoder
         // may reuse them; GPU commands run in order, so that is safe.
         self.pool.extend(pass_outputs);
+        if maskable {
+            let amount = values.get(crate::kinds::MIX_PARAM).and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            let mask = node.inputs.contains_key(crate::kinds::MASK_PORT).then(|| inputs[crate::kinds::MASK_PORT].tex.clone());
+            if amount < 1.0 || mask.is_some() {
+                let original = match &main_input {
+                    Some(port) => inputs[port].tex.clone(),
+                    None => self.transparent(w, h, precision, encoder)?.tex,
+                };
+                let mixed = self.apply_mix(encoder, &original, &result, mask.as_deref(), amount, precision)?;
+                self.pool.push(std::mem::replace(&mut result, mixed));
+            }
+        }
         let tex = Arc::new(result);
         self.cache.insert(signature, CacheEntry { tex: tex.clone(), last_used: self.tick });
         self.stats.nodes_rendered += 1;
         Ok(Rendered { tex, signature })
+    }
+
+    /// The shared mask/mix pass: `original + (effect - original) * mix * mask.a`.
+    fn apply_mix(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        original: &Tex,
+        effect: &Tex,
+        mask: Option<&Tex>,
+        amount: f32,
+        precision: Precision,
+    ) -> Result<Tex> {
+        if !self.mix_pipelines.contains_key(&precision) {
+            let fmt = match precision {
+                Precision::F16 => "rgba16float",
+                Precision::F32 => "rgba32float",
+            };
+            let source = include_str!("shaders/mix.wgsl").replace("FORMAT", fmt);
+            let module = self.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mix"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline = self.gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("mix"),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            self.mix_pipelines.insert(precision, pipeline);
+        }
+        let target = self.take_texture(effect.width, effect.height, precision);
+        let pipeline = &self.mix_pipelines[&precision];
+        let params: Vec<u8> = [amount.to_bits(), mask.is_some() as u32, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let ubuf = self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mix"),
+            contents: &params,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let mask_view = mask.map_or(&effect.view, |m| &m.view);
+        let bind_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mix"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.view) },
+                wgpu::BindGroupEntry { binding: 1, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&original.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&effect.view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(mask_view) },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("mix"), timestamp_writes: None });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(effect.width.div_ceil(8), effect.height.div_ceil(8), 1);
+        drop(pass);
+        Ok(target)
     }
 
     fn transparent(&mut self, w: u32, h: u32, precision: Precision, encoder: &mut wgpu::CommandEncoder) -> Result<Rendered> {

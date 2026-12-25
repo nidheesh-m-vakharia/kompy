@@ -1,0 +1,20 @@
+{
+  "kind": "drop_shadow",
+  "label": "Drop Shadow",
+  "category": "Filter",
+  "doc": "Puts a blurred, offset, colored copy of the input's alpha underneath it.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "offset", "label": "Offset", "type": "point", "default": [10, 10] },
+    { "name": "blur", "label": "Blur", "type": "float", "min": 0, "max": 500, "default": 12 },
+    { "name": "color", "label": "Color", "type": "color", "default": [0, 0, 0, 1] },
+    { "name": "opacity", "label": "Opacity", "type": "float", "min": 0, "max": 1, "default": 0.6 }
+  ],
+  "passes": [
+    { "entry": "shadow", "inputs": ["source"] },
+    { "entry": "blur_h", "inputs": ["pass0"] },
+    { "entry": "blur_v", "inputs": ["pass1"] },
+    { "entry": "combine", "inputs": ["source", "pass2"] }
+  ]
+}

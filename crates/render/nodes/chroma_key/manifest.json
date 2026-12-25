@@ -1,0 +1,15 @@
+{
+  "kind": "chroma_key",
+  "label": "Chroma Key",
+  "category": "Keying",
+  "doc": "Makes colors near the key color transparent (distance in chroma), with soft edges and spill suppression.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "key", "label": "Key color", "type": "color", "default": [0, 1, 0, 1] },
+    { "name": "tolerance", "label": "Tolerance", "type": "float", "min": 0, "max": 1, "default": 0.15 },
+    { "name": "softness", "label": "Softness", "type": "float", "min": 0, "max": 1, "default": 0.1 },
+    { "name": "spill", "label": "Spill suppression", "type": "float", "min": 0, "max": 1, "default": 0.5 }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

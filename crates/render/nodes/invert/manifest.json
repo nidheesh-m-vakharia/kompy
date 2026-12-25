@@ -1,0 +1,12 @@
+{
+  "kind": "invert",
+  "label": "Invert",
+  "category": "Color",
+  "doc": "Inverts color (in straight alpha, so edges stay clean), alpha, or both.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "channels", "label": "Channels", "type": "enum", "options": ["rgb", "rgba", "alpha"], "default": "rgb" }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

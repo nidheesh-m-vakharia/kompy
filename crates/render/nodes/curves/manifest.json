@@ -1,0 +1,27 @@
+{
+  "kind": "curves",
+  "label": "Curves",
+  "category": "Color",
+  "doc": "Tone curves through four points each (x = input, y = output, 0..1), monotone cubic. Master applies first, then each channel's curve.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "master_0", "label": "Master 1", "type": "point", "default": [0, 0] },
+    { "name": "master_1", "label": "Master 2", "type": "point", "default": [0.333, 0.333] },
+    { "name": "master_2", "label": "Master 3", "type": "point", "default": [0.667, 0.667] },
+    { "name": "master_3", "label": "Master 4", "type": "point", "default": [1, 1] },
+    { "name": "red_0", "label": "Red 1", "type": "point", "default": [0, 0] },
+    { "name": "red_1", "label": "Red 2", "type": "point", "default": [0.333, 0.333] },
+    { "name": "red_2", "label": "Red 3", "type": "point", "default": [0.667, 0.667] },
+    { "name": "red_3", "label": "Red 4", "type": "point", "default": [1, 1] },
+    { "name": "green_0", "label": "Green 1", "type": "point", "default": [0, 0] },
+    { "name": "green_1", "label": "Green 2", "type": "point", "default": [0.333, 0.333] },
+    { "name": "green_2", "label": "Green 3", "type": "point", "default": [0.667, 0.667] },
+    { "name": "green_3", "label": "Green 4", "type": "point", "default": [1, 1] },
+    { "name": "blue_0", "label": "Blue 1", "type": "point", "default": [0, 0] },
+    { "name": "blue_1", "label": "Blue 2", "type": "point", "default": [0.333, 0.333] },
+    { "name": "blue_2", "label": "Blue 3", "type": "point", "default": [0.667, 0.667] },
+    { "name": "blue_3", "label": "Blue 4", "type": "point", "default": [1, 1] }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

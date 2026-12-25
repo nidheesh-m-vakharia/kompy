@@ -1,0 +1,9 @@
+{
+  "kind": "unpremultiply",
+  "label": "Unpremultiply",
+  "category": "Color",
+  "doc": "Divides color by alpha (straight alpha). Color-correct in between, then Premultiply again.",
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

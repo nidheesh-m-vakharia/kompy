@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use anyhow::{Context, Result, bail};
-use kompy_core::{Catalog, NodeKindSpec, ParamType, Precision, Value};
+use kompy_core::{Catalog, NodeKindSpec, ParamSpec, ParamType, PortSpec, Precision, Value};
 use serde::Deserialize;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_nodes.rs"));
@@ -37,7 +37,16 @@ struct Manifest {
     passes: Vec<PassSpec>,
     #[serde(default)]
     source: Option<Source>,
+    /// Adds a `mask` input and a `mix` param, applied by one shared pass
+    /// after the kind's own passes (see `Renderer::apply_mix`).
+    #[serde(default)]
+    maskable: bool,
 }
+
+/// Name of the optional mask input that maskable kinds get.
+pub const MASK_PORT: &str = "mask";
+/// Name of the mix param that maskable kinds get.
+pub const MIX_PARAM: &str = "mix";
 
 /// Extra uniform fields the host fills for a `source` kind.
 fn source_fields(source: Option<Source>) -> &'static [&'static str] {
@@ -87,6 +96,7 @@ pub struct Kind {
     pub spec: NodeKindSpec,
     pub passes: Vec<PassSpec>,
     pub source: Option<Source>,
+    pub maskable: bool,
     shader: String,
     fields: Vec<Field>,
     uniform_size: usize,
@@ -97,7 +107,29 @@ const BUILTIN_FIELDS: &[(&str, FieldTy)] =
     &[("size", FieldTy::Vec2), ("scale", FieldTy::F32), ("frame", FieldTy::F32)];
 
 impl Kind {
-    fn new(m: Manifest, shader: &str) -> Result<Self> {
+    fn new(mut m: Manifest, shader: &str) -> Result<Self> {
+        if m.maskable {
+            if m.spec.input(MASK_PORT).is_some() || m.spec.param(MIX_PARAM).is_some() {
+                bail!("maskable kinds get \"{MASK_PORT}\" and \"{MIX_PARAM}\" automatically; remove them from the manifest");
+            }
+            m.spec.inputs.push(PortSpec {
+                name: MASK_PORT.into(),
+                label: "Mask".into(),
+                doc: "Limits the effect to where this input's alpha is opaque.".into(),
+            });
+            m.spec.params.push(ParamSpec {
+                name: MIX_PARAM.into(),
+                label: "Mix".into(),
+                ty: ParamType::Float { min: Some(0.0), max: Some(1.0) },
+                default: Value::Number(1.0),
+                doc: "Blends between the unaffected input (0) and the effect (1).".into(),
+            });
+        }
+        for p in &m.spec.params {
+            if BUILTIN_FIELDS.iter().any(|(n, _)| *n == p.name) || source_fields(m.source).contains(&p.name.as_str()) {
+                bail!("param {:?} collides with a built-in uniform field; rename it", p.name);
+            }
+        }
         let mut fields = Vec::new();
         let mut offset: usize = 0;
         let mut push = |name: &str, ty: FieldTy| {
@@ -133,7 +165,21 @@ impl Kind {
                 }
             }
         }
-        Ok(Self { spec: m.spec, passes: m.passes, source: m.source, shader: shader.to_string(), fields, uniform_size })
+        Ok(Self {
+            spec: m.spec,
+            passes: m.passes,
+            source: m.source,
+            maskable: m.maskable,
+            shader: shader.to_string(),
+            fields,
+            uniform_size,
+        })
+    }
+
+    /// The input a bypassed, out-of-range or mixed-out node shows: the
+    /// first port that is not the mask.
+    pub fn main_input(&self) -> Option<&str> {
+        self.spec.inputs.iter().map(|p| p.name.as_str()).find(|n| *n != MASK_PORT)
     }
 
     pub fn uniform_size(&self) -> usize {
@@ -228,6 +274,35 @@ fn in_bounds(id: vec3<u32>) -> bool { return f32(id.x) < P.size.x && f32(id.y) <
 fn uv_of(id: vec3<u32>) -> vec2<f32> { return (vec2<f32>(id.xy) + 0.5) / P.size; }
 fn store(id: vec3<u32>, c: vec4<f32>) { textureStore(out_tex, vec2<i32>(id.xy), c); }
 fn premul(c: vec4<f32>) -> vec4<f32> { return vec4<f32>(c.rgb * c.a, c.a); }
+fn unpremul(c: vec4<f32>) -> vec4<f32> { return select(vec4<f32>(c.rgb / c.a, c.a), vec4<f32>(0.0), c.a <= 0.0); }
+fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+// Pixel center in project pixels (independent of preview scale).
+fn proj_px(id: vec3<u32>) -> vec2<f32> { return (vec2<f32>(id.xy) + 0.5) / P.scale; }
+// Separable gaussian along `dir` ((1,0) or (0,1)), sigma in output pixels.
+// Pairs taps through bilinear filtering; very large sigmas widen the stride
+// (at most ~48 samples per side) so the cost stays bounded.
+fn gaussian(src: texture_2d<f32>, uv: vec2<f32>, dir: vec2<f32>, sigma: f32) -> vec4<f32> {
+    if (sigma < 0.3) { return textureSampleLevel(src, samp, uv, 0.0); }
+    let texel = dir / P.size;
+    let n = i32(ceil(sigma * 3.0));
+    let stride = max(1, n / 48);
+    var sum = textureSampleLevel(src, samp, uv, 0.0);
+    var wsum = 1.0;
+    var i = 1;
+    loop {
+        if (i > n) { break; }
+        let j = i + stride;
+        let w0 = exp(-f32(i * i) / (2.0 * sigma * sigma));
+        let w1 = exp(-f32(j * j) / (2.0 * sigma * sigma));
+        let w = w0 + w1;
+        let off = (f32(i) * w0 + f32(j) * w1) / w;
+        sum += (textureSampleLevel(src, samp, uv + texel * off, 0.0)
+              + textureSampleLevel(src, samp, uv - texel * off, 0.0)) * w;
+        wsum += 2.0 * w;
+        i += 2 * stride;
+    }
+    return sum / wsum;
+}
 "#;
 
 /// All kinds embedded in this build, by kind name.

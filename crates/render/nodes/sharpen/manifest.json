@@ -1,0 +1,17 @@
+{
+  "kind": "sharpen",
+  "label": "Sharpen",
+  "category": "Filter",
+  "doc": "Unsharp mask: adds back the difference between the image and a blurred copy.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "amount", "label": "Amount", "type": "float", "min": 0, "max": 10, "default": 1 },
+    { "name": "radius", "label": "Radius", "type": "float", "min": 0, "max": 100, "default": 2 }
+  ],
+  "passes": [
+    { "entry": "blur_h", "inputs": ["source"] },
+    { "entry": "blur_v", "inputs": ["pass0"] },
+    { "entry": "combine", "inputs": ["source", "pass1"] }
+  ]
+}

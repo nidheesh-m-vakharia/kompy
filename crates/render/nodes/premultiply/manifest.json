@@ -1,0 +1,9 @@
+{
+  "kind": "premultiply",
+  "label": "Premultiply",
+  "category": "Color",
+  "doc": "Multiplies color by alpha. Use after an Unpremultiply, or on straight-alpha footage brought in with Shuffle.",
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

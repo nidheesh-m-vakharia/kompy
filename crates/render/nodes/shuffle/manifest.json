@@ -1,0 +1,15 @@
+{
+  "kind": "shuffle",
+  "label": "Shuffle",
+  "category": "Channel",
+  "doc": "Rebuilds each output channel from an input channel or a constant. Works on the stored (premultiplied) values.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "red", "label": "Red from", "type": "enum", "options": ["r", "g", "b", "a", "zero", "one"], "default": "r" },
+    { "name": "green", "label": "Green from", "type": "enum", "options": ["r", "g", "b", "a", "zero", "one"], "default": "g" },
+    { "name": "blue", "label": "Blue from", "type": "enum", "options": ["r", "g", "b", "a", "zero", "one"], "default": "b" },
+    { "name": "alpha", "label": "Alpha from", "type": "enum", "options": ["r", "g", "b", "a", "zero", "one"], "default": "a" }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

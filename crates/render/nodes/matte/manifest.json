@@ -1,0 +1,14 @@
+{
+  "kind": "matte",
+  "label": "Matte",
+  "category": "Composite",
+  "doc": "Track matte: keeps the source where the matte input is opaque (alpha) or bright (luma).",
+  "inputs": [
+    { "name": "source", "label": "Source" },
+    { "name": "matte", "label": "Matte" }
+  ],
+  "params": [
+    { "name": "mode", "label": "Mode", "type": "enum", "options": ["alpha", "alpha_inverted", "luma", "luma_inverted"], "default": "alpha" }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source", "matte"] }]
+}

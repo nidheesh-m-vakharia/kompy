@@ -1,0 +1,16 @@
+{
+  "kind": "crop",
+  "label": "Crop",
+  "category": "Transform",
+  "doc": "Keeps a rectangle of its input; the rest becomes transparent. Edges are distances from each side in pixels.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "left", "label": "Left", "type": "float", "min": 0, "max": 16384, "default": 0 },
+    { "name": "top", "label": "Top", "type": "float", "min": 0, "max": 16384, "default": 0 },
+    { "name": "right", "label": "Right", "type": "float", "min": 0, "max": 16384, "default": 0 },
+    { "name": "bottom", "label": "Bottom", "type": "float", "min": 0, "max": 16384, "default": 0 },
+    { "name": "softness", "label": "Softness", "type": "float", "min": 0, "max": 1000, "default": 0 }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

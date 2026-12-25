@@ -1,0 +1,20 @@
+{
+  "kind": "glow",
+  "label": "Glow",
+  "category": "Filter",
+  "doc": "Blurs the parts brighter than the threshold and adds them back on top.",
+  "maskable": true,
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "threshold", "label": "Threshold", "type": "float", "min": 0, "max": 10, "default": 0.6 },
+    { "name": "radius", "label": "Radius", "type": "float", "min": 0, "max": 500, "default": 30 },
+    { "name": "intensity", "label": "Intensity", "type": "float", "min": 0, "max": 20, "default": 1 },
+    { "name": "tint", "label": "Tint", "type": "color", "default": [1, 1, 1, 1] }
+  ],
+  "passes": [
+    { "entry": "extract", "inputs": ["source"] },
+    { "entry": "blur_h", "inputs": ["pass0"] },
+    { "entry": "blur_v", "inputs": ["pass1"] },
+    { "entry": "combine", "inputs": ["source", "pass2"] }
+  ]
+}

@@ -2,6 +2,7 @@
   "kind": "merge",
   "label": "Merge",
   "category": "Composite",
+  "maskable": true,
   "doc": "Composites foreground (A) onto background (B) with premultiplied blend modes. Separable modes follow the W3C compositing spec with source-over alpha.",
   "inputs": [
     { "name": "background", "label": "Background (B)" },
