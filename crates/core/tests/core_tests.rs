@@ -283,3 +283,46 @@ fn path_policy_allows_project_and_approved_paths_only() {
     // A sibling with a shared prefix is not inside the approved folder.
     assert!(policy.check(&root.path().join("footage2/y.mov").to_string_lossy()).is_err());
 }
+
+#[test]
+fn move_keyframes_shifts_atomically_and_refuses_collisions() {
+    let mut s = Session::new(catalog());
+    add(&mut s, "blur", "b");
+    for (f, v) in [(0, 1.0), (10, 2.0), (20, 3.0)] {
+        s.apply(
+            Command::SetKeyframe { node: "b".into(), param: "radius".into(), frame: f, value: Value::Number(v), interp: None, ease: None },
+            Actor::User,
+        )
+        .unwrap();
+    }
+    s.apply(Command::MoveKeyframes { node: "b".into(), param: "radius".into(), frames: vec![10, 20], delta: 5 }, Actor::User).unwrap();
+    let frames: Vec<i64> = s.project().nodes["b"].params["radius"].keys().iter().map(|k| k.frame).collect();
+    assert_eq!(frames, vec![0, 15, 25]);
+    let before = s.project().clone();
+    let e = s
+        .apply(Command::MoveKeyframes { node: "b".into(), param: "radius".into(), frames: vec![15], delta: -15 }, Actor::User)
+        .unwrap_err();
+    assert!(e.0.contains("two keyframes on frame 0"), "{e}");
+    assert_eq!(s.project(), &before, "failed move changes nothing");
+    let e = s.apply(Command::MoveKeyframes { node: "b".into(), param: "radius".into(), frames: vec![7], delta: 1 }, Actor::User).unwrap_err();
+    assert!(e.0.contains("keyframes are at 0, 15, 25"), "{e}");
+    s.undo(Actor::User);
+    let frames: Vec<i64> = s.project().nodes["b"].params["radius"].keys().iter().map(|k| k.frame).collect();
+    assert_eq!(frames, vec![0, 10, 20]);
+}
+
+#[test]
+fn ease_handles_round_trip() {
+    let e = [0.25, 0.1, 0.75, 0.9];
+    let [a, b] = anim::ease_handles(e, 10.0, 2.0, 30.0, 6.0);
+    assert_eq!(a, (15.0, 2.4));
+    assert_eq!(b, (25.0, 5.6));
+    let (x, y) = anim::ease_point_from_handle(a.0, a.1, 10.0, 2.0, 30.0, 6.0, 1.0);
+    assert!((x - 0.25).abs() < 1e-12 && (y - 0.1).abs() < 1e-12);
+    // x clamps to [0, 1]; flat segments fall back to the visible range.
+    assert_eq!(anim::ease_point_from_handle(50.0, 2.0, 10.0, 2.0, 30.0, 6.0, 1.0).0, 1.0);
+    assert_eq!(anim::ease_point_from_handle(20.0, 4.0, 10.0, 3.0, 30.0, 3.0, 2.0), (0.5, 0.5));
+    // Presets ease as named: in starts slow, out ends slow.
+    assert!(anim::cubic_ease(anim::EASE_IN, 0.25) < 0.25);
+    assert!(anim::cubic_ease(anim::EASE_OUT, 0.25) > 0.25);
+}

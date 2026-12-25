@@ -120,3 +120,30 @@ pub fn cubic_ease(e: [f64; 4], t: f64) -> f64 {
     }
     bez(y1, y2, s)
 }
+
+/// Ease presets (CSS names): the segment leaving a key accelerates in,
+/// decelerates out, or both.
+pub const EASE_IN: [f64; 4] = [0.42, 0.0, 1.0, 1.0];
+pub const EASE_OUT: [f64; 4] = [0.0, 0.0, 0.58, 1.0];
+pub const EASE_IN_OUT: [f64; 4] = [0.42, 0.0, 0.58, 1.0];
+
+/// Handle positions (frame, value) of a bezier segment from key `(f0, v0)`
+/// to key `(f1, v1)` for one value component, for a curve editor.
+pub fn ease_handles(ease: [f64; 4], f0: f64, v0: f64, f1: f64, v1: f64) -> [(f64, f64); 2] {
+    let df = f1 - f0;
+    let dv = v1 - v0;
+    [(f0 + ease[0] * df, v0 + ease[1] * dv), (f0 + ease[2] * df, v0 + ease[3] * dv)]
+}
+
+/// Inverse of `ease_handles` for one handle: the normalized `(x, y)` for a
+/// handle dragged to `(f, v)`. `x` is clamped to [0, 1] (time must not run
+/// backwards); `y` to [-2, 3]. A flat segment (`v1 == v0`) has no value
+/// scale, so `fallback_range` (the editor's visible value span) is used.
+pub fn ease_point_from_handle(f: f64, v: f64, f0: f64, v0: f64, f1: f64, v1: f64, fallback_range: f64) -> (f64, f64) {
+    let df = f1 - f0;
+    let x = if df.abs() < 1e-9 { 0.0 } else { ((f - f0) / df).clamp(0.0, 1.0) };
+    let dv = v1 - v0;
+    let scale = if dv.abs() < 1e-9 { fallback_range.max(1e-9) } else { dv };
+    let y = ((v - v0) / scale).clamp(-2.0, 3.0);
+    (x, y)
+}
