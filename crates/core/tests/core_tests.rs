@@ -255,3 +255,31 @@ fn media_paths_are_stored_relative() {
     assert_eq!(file::relative_to(&proj.join("media/x.png"), &proj), std::path::Path::new("media/x.png"));
     assert_eq!(file::relative_to(&root.path().join("b/y.png"), &proj), std::path::Path::new("../../b/y.png"));
 }
+
+#[test]
+fn path_policy_allows_project_and_approved_paths_only() {
+    use kompy_core::policy::{Approvals, PathPolicy};
+    let root = tempfile::tempdir().unwrap();
+    let proj = root.path().join("proj");
+    let approved = root.path().join("footage");
+    std::fs::create_dir_all(proj.join("media")).unwrap();
+    std::fs::create_dir_all(&approved).unwrap();
+    let file = root.path().join("cfg/approved_paths.json");
+    let mut policy = PathPolicy::new(Some(&proj));
+    policy.approvals_file = file.clone();
+    policy.approvals = Approvals::load_from(&file);
+    // Inside the project: stored relative.
+    assert_eq!(policy.check("media/a.png").unwrap(), std::path::Path::new("media/a.png"));
+    assert_eq!(policy.check(&proj.join("media/a.png").to_string_lossy()).unwrap(), std::path::Path::new("media/a.png"));
+    // Escapes are refused with guidance.
+    let e = policy.check("../footage/x.mov").unwrap_err();
+    assert!(e.contains("not allowed") && e.contains(&file.display().to_string()), "{e}");
+    assert!(policy.check("/etc/passwd").is_err());
+    // After the person approves a folder, files in it are allowed (absolute).
+    Approvals::approve(&file, &approved).unwrap();
+    policy.approvals = Approvals::load_from(&file);
+    let ok = policy.check("../footage/x.mov").unwrap();
+    assert!(ok.is_absolute() && ok.ends_with("footage/x.mov"), "{}", ok.display());
+    // A sibling with a shared prefix is not inside the approved folder.
+    assert!(policy.check(&root.path().join("footage2/y.mov").to_string_lossy()).is_err());
+}

@@ -1,0 +1,26 @@
+[package]
+name = "kompy-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kompy-core.workspace = true
+kompy-media.workspace = true
+rmcp = { version = "3.17", features = ["server", "macros", "transport-io", "schemars"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "macros", "fs", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+log.workspace = true
+schemars = "1"
+base64 = "0.22"
+image.workspace = true
+parking_lot.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+kompy-render.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+rmcp = { version = "3.17", features = ["client"] }
+tempfile.workspace = true
