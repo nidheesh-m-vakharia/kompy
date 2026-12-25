@@ -355,3 +355,56 @@ fn markers_tempo_and_project_level_undo() {
     assert_eq!((bar, beat), (2, 1));
     assert!((frac - 20.0 / 37.5).abs() < 1e-9);
 }
+
+
+#[test]
+fn audio_clips_follow_markers_and_undo() {
+    let mut s = Session::new(catalog());
+    s.apply(Command::SetMarker { name: "doc_lands".into(), frame: 100, note: None }, Actor::User).unwrap();
+    let clip = AudioClip {
+        id: String::new(),
+        name: String::new(),
+        file: "media/vo_01.wav".into(),
+        role: AudioRole::Voice,
+        start: -6,
+        marker: Some("doc_lands".into()),
+        source_in: 0.0,
+        source_out: None,
+        gain_db: 0.0,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        muted: false,
+    };
+    s.apply(Command::AddAudio { clip }, Actor::Agent("voice".into())).unwrap();
+    let c = &s.project().audio[0];
+    assert!(c.id.starts_with("a_"));
+    assert_eq!(c.name, "vo_01");
+    assert_eq!(c.start_frame(s.project()), Some(94));
+    s.apply(Command::SetMarker { name: "doc_lands".into(), frame: 160, note: None }, Actor::User).unwrap();
+    assert_eq!(s.project().audio[0].start_frame(s.project()), Some(154));
+    s.apply(Command::RenameMarker { name: "doc_lands".into(), to: "doc_hits".into() }, Actor::User).unwrap();
+    assert_eq!(s.project().audio[0].marker.as_deref(), Some("doc_hits"));
+    s.apply(Command::DeleteMarker { name: "doc_hits".into() }, Actor::User).unwrap();
+    assert_eq!(s.project().audio[0].marker, None);
+    assert_eq!(s.project().audio[0].start_frame(s.project()), Some(154));
+    s.undo(Actor::User);
+    assert_eq!(s.project().audio[0].marker.as_deref(), Some("doc_hits"));
+    s.apply(Command::MoveAudio { clip: "vo_01".into(), start: 200, marker: None }, Actor::User).unwrap();
+    assert_eq!(s.project().audio[0].start_frame(s.project()), Some(200));
+    let patch = AudioPatch { gain_db: Some(-3.0), source_in: Some(0.25), source_out: Some(Some(1.5)), ..Default::default() };
+    s.apply(Command::SetAudio { clip: "vo_01".into(), patch }, Actor::User).unwrap();
+    assert_eq!(s.project().audio[0].gain_db, -3.0);
+    let e = s.apply(Command::SetAudio { clip: "vo_01".into(), patch: AudioPatch { gain_db: Some(90.0), ..Default::default() } }, Actor::User).unwrap_err();
+    assert!(e.0.contains("-60 to 24 dB"), "{e}");
+    let e = s.apply(Command::SetAudio { clip: "vo_01".into(), patch: AudioPatch { source_out: Some(Some(0.1)), ..Default::default() } }, Actor::User).unwrap_err();
+    assert!(e.0.contains("must be after source_in"), "{e}");
+    let e = s.apply(Command::MoveAudio { clip: "vo_01".into(), start: 0, marker: Some("nope".into()) }, Actor::User).unwrap_err();
+    assert!(e.0.contains("no marker named \"nope\""), "{e}");
+    let e = s.apply(Command::RemoveAudio { clip: "ghost".into() }, Actor::User).unwrap_err();
+    assert!(e.0.contains("vo_01"), "{e}");
+    let p: AudioPatch = serde_json::from_str(r#"{"marker": null, "muted": true}"#).unwrap();
+    assert_eq!(p.marker, Some(None));
+    assert_eq!(p.gain_db, None);
+    while s.undo(Actor::User).is_some() {}
+    assert!(s.project().audio.is_empty());
+}

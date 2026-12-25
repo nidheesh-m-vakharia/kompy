@@ -62,6 +62,19 @@ pub enum Command {
         note: Option<String>,
     },
     DeleteMarker { name: String },
+    /// Adds an audio clip (id and name are generated when empty).
+    AddAudio { clip: crate::audio::AudioClip },
+    /// Changes fields of an audio clip (by id or name).
+    SetAudio { clip: String, patch: crate::audio::AudioPatch },
+    /// Moves a clip: to `start` frames after `marker`, or to absolute frame
+    /// `start` when no marker is given (detaching it from any marker).
+    MoveAudio {
+        clip: String,
+        start: i64,
+        #[serde(default)]
+        marker: Option<String>,
+    },
+    RemoveAudio { clip: String },
     RenameMarker { name: String, to: String },
     /// Applies every command or none, as one undo step.
     Batch { commands: Vec<Command> },
@@ -88,6 +101,10 @@ impl Command {
             Command::SetSettings { .. } => "Project settings".into(),
             Command::SetMarker { name, frame, .. } => format!("Marker {name} @{frame}"),
             Command::DeleteMarker { name } => format!("Delete marker {name}"),
+            Command::AddAudio { clip } => format!("Add audio {}", if clip.name.is_empty() { &clip.file } else { &clip.name }),
+            Command::SetAudio { clip, .. } => format!("Edit audio {clip}"),
+            Command::MoveAudio { clip, .. } => format!("Move audio {clip}"),
+            Command::RemoveAudio { clip } => format!("Remove audio {clip}"),
             Command::RenameMarker { name, to } => format!("Rename marker {name} to {to}"),
             Command::Batch { commands } => match commands.as_slice() {
                 [one] => one.label(),
@@ -302,8 +319,13 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             }
         }
         Command::DeleteMarker { name } => {
-            if project.markers.remove(name).is_none() {
+            let Some(removed) = project.markers.remove(name) else {
                 return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
+            };
+            // Clips attached to the marker keep their place in time.
+            for c in project.audio.iter_mut().filter(|c| c.marker.as_deref() == Some(name.as_str())) {
+                c.start += removed.frame;
+                c.marker = None;
             }
         }
         Command::RenameMarker { name, to } => {
@@ -317,6 +339,51 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 return err(format!("no marker named {name:?}; markers: {}", marker_names(project)));
             };
             project.markers.insert(to.clone(), m);
+            for c in project.audio.iter_mut().filter(|c| c.marker.as_deref() == Some(name.as_str())) {
+                c.marker = Some(to.clone());
+            }
+        }
+        Command::AddAudio { clip } => {
+            let mut clip = clip.clone();
+            if clip.id.is_empty() {
+                clip.id = new_id("a");
+            } else if !valid_id(&clip.id) {
+                return err(format!("audio clip id {:?} is invalid; use letters, digits, '_' or '-' (max 64)", clip.id));
+            } else if project.audio.iter().any(|c| c.id == clip.id) {
+                return err(format!("audio clip id {:?} already exists", clip.id));
+            }
+            if clip.name.is_empty() {
+                let stem = std::path::Path::new(&clip.file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                clip.name = unique_audio_name(project, if stem.is_empty() { "Audio" } else { &stem });
+            } else if project.audio.iter().any(|c| c.name == clip.name) {
+                return err(format!("another audio clip is already named {:?}", clip.name));
+            }
+            clip.validate(project).map_err(CommandError)?;
+            project.audio.push(clip);
+        }
+        Command::SetAudio { clip, patch } => {
+            let i = resolve_audio(project, clip)?;
+            let mut c = project.audio[i].clone();
+            patch.apply(&mut c);
+            if let Some(n) = &patch.name
+                && project.audio.iter().enumerate().any(|(j, o)| j != i && o.name == *n)
+            {
+                return err(format!("another audio clip is already named {n:?}"));
+            }
+            c.validate(project).map_err(CommandError)?;
+            project.audio[i] = c;
+        }
+        Command::MoveAudio { clip, start, marker } => {
+            let i = resolve_audio(project, clip)?;
+            let mut c = project.audio[i].clone();
+            c.start = *start;
+            c.marker = marker.clone();
+            c.validate(project).map_err(CommandError)?;
+            project.audio[i] = c;
+        }
+        Command::RemoveAudio { clip } => {
+            let i = resolve_audio(project, clip)?;
+            project.audio.remove(i);
         }
         Command::Batch { commands } => {
             for (i, c) in commands.iter().enumerate() {
@@ -326,6 +393,24 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
         }
     }
     Ok(())
+}
+
+fn resolve_audio(project: &Project, id_or_name: &str) -> Result<usize, CommandError> {
+    project.find_audio(id_or_name).ok_or_else(|| {
+        let names: Vec<String> = project.audio.iter().map(|c| format!("{} ({})", c.id, c.name)).collect();
+        CommandError(format!(
+            "no audio clip with id or name {id_or_name:?}; clips: {}",
+            if names.is_empty() { "(none)".into() } else { names.join(", ") }
+        ))
+    })
+}
+
+fn unique_audio_name(project: &Project, base: &str) -> String {
+    let taken = |n: &str| project.audio.iter().any(|c| c.name == n);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap()
 }
 
 fn marker_names(project: &Project) -> String {

@@ -162,11 +162,14 @@ pub struct Project {
     /// Named times (e.g. `doc_lands`), by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub markers: BTreeMap<String, Marker>,
+    /// Voice, music and effects clips on the shared timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<crate::audio::AudioClip>,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Self { schema: SCHEMA_VERSION, settings: Settings::default(), nodes: BTreeMap::new(), markers: BTreeMap::new() }
+        Self { schema: SCHEMA_VERSION, settings: Settings::default(), nodes: BTreeMap::new(), markers: BTreeMap::new(), audio: Vec::new() }
     }
 }
 
@@ -254,5 +257,12 @@ impl Project {
     /// Everything except the nodes: the part undo snapshots as a whole.
     pub(crate) fn without_nodes(&self) -> Project {
         Project { nodes: BTreeMap::new(), ..self.clone() }
+    }
+}
+
+impl Project {
+    /// An audio clip by id, or by exact name if no id matches.
+    pub fn find_audio(&self, id_or_name: &str) -> Option<usize> {
+        self.audio.iter().position(|c| c.id == id_or_name).or_else(|| self.audio.iter().position(|c| c.name == id_or_name))
     }
 }
