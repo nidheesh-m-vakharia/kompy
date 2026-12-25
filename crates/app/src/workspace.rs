@@ -732,6 +732,8 @@ impl Workspace {
                 "width" => settings.width = x.max(1.0) as u32,
                 "height" => settings.height = x.max(1.0) as u32,
                 "duration" => settings.duration = x.max(1.0) as u32,
+                "bpm" => settings.tempo.bpm = x.clamp(1.0, 999.0),
+                "beats_per_bar" => settings.tempo.beats_per_bar = x.clamp(1.0, 32.0) as u32,
                 _ => return,
             }
             self.apply(Command::SetSettings { settings }, merge, cx);
@@ -894,6 +896,11 @@ impl Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|ws, a: &AddNode, _, cx| ws.add_node(&a.kind, cx)))
+            .on_action(cx.listener(|ws, _: &AddMarker, _, cx| crate::timeline::add_marker_at_playhead(ws, cx)))
+            .on_action(cx.listener(|ws, _: &ToggleBeatRuler, _, cx| {
+                ws.tl.beats = !ws.tl.beats;
+                cx.notify();
+            }))
             .on_action(cx.listener(|ws, _: &Export, window, cx| ws.open_export(window, cx)))
     }
 
@@ -951,6 +958,7 @@ impl Workspace {
                 cx.notify();
             }
             "1" => self.view_selected(cx),
+            "m" => crate::timeline::add_marker_at_playhead(self, cx),
             "left" => self.set_frame(self.frame - if m.shift { 10 } else { 1 }, cx),
             "right" => self.set_frame(self.frame + if m.shift { 10 } else { 1 }, cx),
             "home" => self.set_frame(0, cx),
@@ -1085,6 +1093,8 @@ pub fn setting_value(p: &Project, name: &str) -> f64 {
         "width" => p.settings.width as f64,
         "height" => p.settings.height as f64,
         "duration" => p.settings.duration as f64,
+        "bpm" => p.settings.tempo.bpm,
+        "beats_per_bar" => p.settings.tempo.beats_per_bar as f64,
         _ => 0.0,
     }
 }
@@ -1168,7 +1178,7 @@ impl Render for Workspace {
                         gpui_component::resizable_panel()
                             .size(px(theme::TIMELINE_H))
                             .size_range(px(120.0)..px(560.0))
-                            .child(crate::timeline::render(self, cx)),
+                            .child(crate::timeline::render(self, window, cx)),
                     ),
             );
         if let (Some(p), Some(t)) = (&mut self.perf, perf_start) {

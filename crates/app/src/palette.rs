@@ -52,6 +52,8 @@ fn groups(ws: &Workspace) -> Vec<(String, Vec<Entry>)> {
                 e("Frame all nodes", "arrows_expand", Box::new(FrameAll)),
                 e("Viewer: fit", "arrows_contract", Box::new(ViewerFit)),
                 e("Viewer: 100%", "arrows_expand", Box::new(ViewerActualSize)),
+                e("Add marker at playhead", "flag", Box::new(AddMarker)),
+                e("Ruler: bars and beats", "music", Box::new(ToggleBeatRuler)),
                 e("Play / pause", "play", Box::new(TogglePlay)),
                 e("Go to first frame", "rewind", Box::new(FirstFrame)),
                 e("Go to last frame", "forward", Box::new(LastFrame)),

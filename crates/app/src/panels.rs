@@ -196,6 +196,20 @@ fn layers(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
                 .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(n.name.clone()))
                 .when(agent, |d| d.child(theme::icon("stars", 12.0, theme::gray(11))))
                 .when(n.bypass, |d| d.child(theme::icon("eye_off", 12.0, theme::gray(9))))
+                .child({
+                    let (lock_id, locked) = (n.id.clone(), n.locked);
+                    div()
+                        .id(gpui::SharedString::from(format!("lock-{}", n.id)))
+                        .when(!locked, |d| d.opacity(0.0).hover(|d| d.opacity(1.0)))
+                        .child(theme::icon(if locked { "lock" } else { "unlock" }, 12.0, if locked { theme::gray(12) } else { theme::gray(9) }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |ws, _, _, cx| {
+                                cx.stop_propagation();
+                                ws.apply(kompy_core::Command::SetLock { node: lock_id.clone(), locked: !locked }, None, cx);
+                            }),
+                        )
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |ws, ev: &gpui::MouseDownEvent, _, cx| {

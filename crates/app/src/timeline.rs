@@ -46,6 +46,8 @@ pub enum KeyDrag {
     Handle(crate::curves::HandleDrag),
     /// Curve editor: pan the visible time window.
     Pan { start_x: f32, t0: f64, t1: f64 },
+    /// A marker flag moves (attached keys follow), snapping to beats.
+    Marker { name: String, start_x: f32, frame0: i64, key: String },
 }
 
 /// Timeline-local state; one field on the workspace.
@@ -64,6 +66,14 @@ pub struct TimelineState {
     pub active_curve: Option<(String, usize)>,
     /// Scroll position of the layer rows (they are windowed).
     pub rows_scroll: gpui::ScrollHandle,
+    /// Ruler shows bars and beats (project tempo) instead of frames.
+    pub beats: bool,
+    /// Marker being renamed, with its input.
+    pub renaming: Option<(String, gpui::Entity<gpui_component::input::InputState>)>,
+    /// New-comment input (Comments tab).
+    pub comment_input: Option<gpui::Entity<gpui_component::input::InputState>>,
+    /// New-version name input (project inspector).
+    pub version_input: Option<gpui::Entity<gpui_component::input::InputState>>,
 }
 
 impl TimelineState {
@@ -77,6 +87,10 @@ impl TimelineState {
             curve_bounds: Rc::new(Cell::new(Bounds::default())),
             active_curve: None,
             rows_scroll: gpui::ScrollHandle::new(),
+            beats: false,
+            renaming: None,
+            comment_input: None,
+            version_input: None,
         }
     }
 }
@@ -129,6 +143,8 @@ pub fn key_shape(interp: Interp, selected: bool) -> AnyElement {
         Interp::Hold => base.size(px(8.0)).into_any_element(),
         Interp::Bezier => base.size(px(9.0)).rounded_full().into_any_element(),
         Interp::Linear => div().text_size(px(11.0)).text_color(color).child("\u{25C6}").into_any_element(),
+        // Spring: a ring.
+        Interp::Spring => base.size(px(9.0)).rounded_full().bg(theme::gray(2)).border_2().border_color(color).into_any_element(),
     }
 }
 
@@ -286,7 +302,13 @@ pub fn on_mouse_move(ws: &mut Workspace, ev: &MouseMoveEvent, cx: &mut Context<W
             if !moved && dx.abs() < 3.0 {
                 return true;
             }
-            let target = (dx as f64 / track_w as f64 * frames_per_track).round() as i64;
+            let mut target = (dx as f64 / track_w as f64 * frames_per_track).round() as i64;
+            // Snap the earliest selected key to markers (and beats in beat mode).
+            if let Some(cur_min) = ws.tl.selected.iter().map(|k| k.frame).min() {
+                let anchor = cur_min - applied;
+                let tol = 6.0 * frames_per_track / track_w.max(1.0) as f64;
+                target = snap_frame(ws, anchor + target, tol, None) - anchor;
+            }
             let mut applied_now = applied;
             if target != applied && ws.move_selected_keys(target - applied, Some(key.clone()), cx) {
                 applied_now = target;
@@ -300,9 +322,60 @@ pub fn on_mouse_move(ws: &mut Workspace, ev: &MouseMoveEvent, cx: &mut Context<W
             let df = (f32::from(ev.position.x) - start_x) as f64 / w * (t1 - t0);
             ws.tl.curve_window = Some((t0 - df, t1 - df));
         }
+        KeyDrag::Marker { name, start_x, frame0, key } => {
+            let track_w = f32::from(ws.ruler_bounds.get().size.width).max(1.0) as f64;
+            let dur = ws.project.settings.duration.max(1) as f64;
+            let raw = frame0 + ((f32::from(ev.position.x) - start_x) as f64 / track_w * dur).round() as i64;
+            let f = snap_frame(ws, raw, 6.0 * dur / track_w, Some(&name)).clamp(0, dur as i64 - 1);
+            if ws.project.marker_frame(&name) != Some(f) {
+                ws.apply(Command::SetMarker { name, frame: f, note: None }, Some(key), cx);
+            }
+        }
     }
     cx.notify();
     true
+}
+
+/// Snaps `frame` to the nearest marker (except `exclude`), or to a beat when
+/// the ruler shows beats, if one is within `tol` frames.
+pub fn snap_frame(ws: &Workspace, frame: i64, tol: f64, exclude: Option<&str>) -> i64 {
+    let mut candidates: Vec<f64> =
+        ws.project.markers.iter().filter(|(n, _)| Some(n.as_str()) != exclude).map(|(_, m)| m.frame as f64).collect();
+    if ws.tl.beats {
+        let st = &ws.project.settings;
+        let fpb = st.frames_per_beat();
+        let beat = ((frame - st.tempo.offset) as f64 / fpb).round();
+        candidates.push(st.tempo.offset as f64 + beat * fpb);
+    }
+    nearest_within(&candidates, frame, tol)
+}
+
+/// The candidate closest to `frame` if within `tol`, else `frame`.
+fn nearest_within(candidates: &[f64], frame: i64, tol: f64) -> i64 {
+    candidates
+        .iter()
+        .filter(|c| (*c - frame as f64).abs() <= tol)
+        .min_by(|a, b| (*a - frame as f64).abs().total_cmp(&(*b - frame as f64).abs()))
+        .map_or(frame, |c| c.round() as i64)
+}
+
+#[cfg(test)]
+mod snap_tests {
+    #[test]
+    fn snaps_to_the_nearest_candidate_within_tolerance() {
+        assert_eq!(super::nearest_within(&[10.0, 30.0], 12, 3.0), 10);
+        assert_eq!(super::nearest_within(&[10.0, 30.0], 20, 3.0), 20, "nothing close: unchanged");
+        assert_eq!(super::nearest_within(&[10.0, 13.0], 12, 3.0), 13, "closest wins");
+        assert_eq!(super::nearest_within(&[], 7, 3.0), 7);
+    }
+}
+
+/// Adds a marker at the playhead with the next free name (marker_1, ...).
+pub fn add_marker_at_playhead(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+    let name = (1..).map(|i| format!("marker_{i}")).find(|n| !ws.project.markers.contains_key(n)).unwrap();
+    let frame = ws.frame;
+    ws.apply(Command::SetMarker { name: name.clone(), frame, note: None }, None, cx);
+    ws.flash(format!("Added marker {name} at frame {frame}; double-click it to rename"), cx);
 }
 
 /// Workspace mouse-up hook. Returns true if a key gesture ended.
@@ -328,6 +401,9 @@ fn key_menu(ws: &Workspace, cx: &mut Context<Workspace>) -> impl Fn(gpui_compone
             .item(item("Ease in", Interp::Bezier, Some(EASE_IN)))
             .item(item("Ease out", Interp::Bezier, Some(EASE_OUT)))
             .item(item("Ease in-out", Interp::Bezier, Some(EASE_IN_OUT)))
+            .item(item("Overshoot", Interp::Bezier, Some(kompy_core::anim::EASE_BACK_OUT)))
+            .item(item("Spring", Interp::Spring, Some([0.5, 0.0, 0.0, 0.0])))
+            .item(item("Spring (bouncy)", Interp::Spring, Some([0.8, 0.0, 0.0, 0.0])))
             .separator()
             .item(PopupMenuItem::new("Delete").icon(theme::ricon("trash")).on_click(window.listener_for(&entity, |ws, _, _, cx| ws.delete_selected_keys(cx))))
     }
@@ -371,7 +447,7 @@ fn key_marker(ws: &Workspace, id: String, pos: f32, keys: Vec<KeyRef>, interp: I
         .into_any_element()
 }
 
-pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
+pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {
     ws.prune_key_selection();
     let dur = ws.project.settings.duration.max(1) as i64;
     let fps = ws.project.settings.frame_rate.as_f64();
@@ -382,11 +458,37 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
     let tab = ws.tl.tab;
     let entity = cx.entity();
 
+    let beats = ws.tl.beats;
+    let st = ws.project.settings.clone();
+    let (fpb, beat0, per_bar) = (st.frames_per_beat(), st.tempo.offset as f64, st.tempo.beats_per_bar.max(1) as i64);
     let ruler = canvas(
         move |b, _, _| bounds_cell.set(b),
         move |b, _, window, _| {
             let w = f32::from(b.size.width);
             let px_per_frame = w / dur as f32;
+            if beats {
+                // A tick per beat (bars taller), when beats are at least 4 px apart.
+                let skip = if (fpb as f32 * px_per_frame) < 4.0 { per_bar } else { 1 };
+                let first = ((0.0 - beat0) / fpb).ceil() as i64;
+                let mut i = first;
+                loop {
+                    let f = beat0 + i as f64 * fpb;
+                    if f > dur as f64 {
+                        break;
+                    }
+                    if i.rem_euclid(skip) == 0 {
+                        let bar = i.rem_euclid(per_bar) == 0;
+                        let x = b.origin.x + px((f as f32 / dur as f32) * w);
+                        let h = if bar { 9.0 } else { 4.0 };
+                        window.paint_quad(
+                            gpui::PaintQuad::new(Bounds::new(point(x, b.origin.y + b.size.height - px(h)), size(px(1.0), px(h))))
+                                .background(if bar { theme::gray(8) } else { theme::gray(6) }),
+                        );
+                    }
+                    i += 1;
+                }
+                return;
+            }
             let step = [1, 2, 5, 10, 15, 30, 60, 120, 300].into_iter().find(|s| *s as f32 * px_per_frame >= 8.0).unwrap_or(600);
             let mut f = 0;
             while f <= dur {
@@ -408,11 +510,30 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
         let w = f32::from(ws.ruler_bounds.get().size.width).max(200.0);
         [5, 10, 15, 30, 60, 120, 300, 600].into_iter().find(|s| *s as f32 * w / dur as f32 >= 60.0).unwrap_or(1200)
     };
-    let labels = (0..=dur).step_by(label_step as usize).map(|f| {
-        div().absolute().left(relative(pos(f))).top(px(2.0)).ml(px(3.0)).text_size(px(10.0)).text_color(theme::gray(9)).child(f.to_string())
-    });
+    let label = |f: i64, text: String| {
+        div().absolute().left(relative(pos(f))).top(px(2.0)).ml(px(3.0)).text_size(px(10.0)).text_color(theme::gray(9)).child(text)
+    };
+    let labels: Vec<_> = if beats {
+        // Label every Nth bar so labels stay at least 60 px apart.
+        let w = f32::from(ws.ruler_bounds.get().size.width).max(200.0) as f64;
+        let bar_px = fpb * per_bar as f64 * w / dur as f64;
+        let every = [1, 2, 4, 8, 16, 32, 64].into_iter().find(|n| *n as f64 * bar_px >= 60.0).unwrap_or(128);
+        (0..)
+            .map(|bar| (bar, beat0 + (bar * per_bar) as f64 * fpb))
+            .take_while(|(_, f)| *f <= dur as f64)
+            .filter(|(bar, f)| bar % every == 0 && *f >= 0.0)
+            .map(|(bar, f)| label(f.round() as i64, format!("{}", bar + 1)))
+            .collect()
+    } else {
+        (0..=dur).step_by(label_step as usize).map(|f| label(f, f.to_string())).collect()
+    };
+    let marks = marker_lane(ws, dur, cx);
 
-    let body = if tab == 1 { crate::curves::render(ws, cx).into_any_element() } else { layer_rows(ws, dur, frame, cx).into_any_element() };
+    let body = match tab {
+        1 => crate::curves::render(ws, cx).into_any_element(),
+        2 => crate::comments::render(ws, window, cx).into_any_element(),
+        _ => layer_rows(ws, dur, frame, cx).into_any_element(),
+    };
 
     div()
         .id("timeline")
@@ -443,6 +564,30 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                 .child(transport_button("end", "forward", "Last frame (End)").on_click(|_, w, cx| w.dispatch_action(Box::new(LastFrame), cx)))
                 .child(div().ml_2().font_weight(gpui::FontWeight::MEDIUM).child(timecode(frame, fps)))
                 .child(div().ml_2().text_color(theme::gray(10)).child(format!("{} / {}", frame, dur - 1)))
+                .child(div().ml_2().text_color(theme::gray(10)).child({
+                    let (bar, beat, _) = st.bars_beats(frame as f64);
+                    format!("bar {bar}.{beat}  {} bpm", trim(st.tempo.bpm))
+                }))
+                .child(
+                    Button::new("ruler-beats")
+                        .ghost()
+                        .xsmall()
+                        .icon(theme::ricon("music"))
+                        .toggled(beats)
+                        .tooltip("Ruler in bars and beats (snaps to beats)")
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.tl.beats = !ws.tl.beats;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("add-marker")
+                        .ghost()
+                        .xsmall()
+                        .icon(theme::ricon("flag"))
+                        .tooltip("Add marker at playhead (M)")
+                        .on_click(cx.listener(|ws, _, _, cx| add_marker_at_playhead(ws, cx))),
+                )
                 .child(div().flex_1())
                 .when(!ws.tl.selected.is_empty(), |d| {
                     d.child(div().mr_2().text_size(px(11.0)).text_color(theme::gray(10)).child(format!("{} key(s) selected", ws.tl.selected.len())))
@@ -454,6 +599,7 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         .selected_index(tab)
                         .child(Tab::new().label("Layers"))
                         .child(Tab::new().label("Curves"))
+                        .child(Tab::new().label(open_comments_label(ws)))
                         .on_click(move |ix: &usize, _, cx| {
                             entity.update(cx, |ws, cx| {
                                 ws.tl.tab = *ix;
@@ -491,7 +637,162 @@ pub fn render(ws: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoEleme
                         ),
                 ),
         )
+        // Markers and comment pins.
+        .child(
+            div()
+                .h(px(20.0))
+                .flex_none()
+                .flex()
+                .border_b_1()
+                .border_color(theme::gray(4))
+                .child(
+                    div()
+                        .w(px(LABEL_W))
+                        .flex_none()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.0))
+                        .text_color(theme::gray(9))
+                        .border_r_1()
+                        .border_color(theme::gray(4))
+                        .child("Markers"),
+                )
+                .child(div().flex_1().mx_3().relative().children(marks)),
+        )
+        // Audio lanes (audio_lanes.rs) go here when present.
         .child(body)
+}
+
+fn trim(x: f64) -> String {
+    crate::workspace::trim_num(x)
+}
+
+fn open_comments_label(ws: &Workspace) -> String {
+    let open = ws.project.comments.iter().filter(|c| !c.resolved).count();
+    if open > 0 { format!("Comments {open}") } else { "Comments".into() }
+}
+
+/// Marker flags (drag to move with attachments, double-click to rename,
+/// right-click to delete) and comment pins (click to jump).
+fn marker_lane(ws: &mut Workspace, dur: i64, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+    let pos = move |f: i64| ((f as f32 + 0.5) / dur as f32).clamp(0.0, 1.0);
+    let mut out = Vec::new();
+    let markers: Vec<(String, i64)> = ws.project.markers.iter().map(|(n, m)| (n.clone(), m.frame)).collect();
+    for (name, frame) in markers {
+        if let Some((renaming, input)) = &ws.tl.renaming
+            && *renaming == name
+        {
+            out.push(
+                div()
+                    .absolute()
+                    .left(relative(pos(frame)))
+                    .top_0()
+                    .w(px(140.0))
+                    .child(gpui_component::input::Input::new(input).xsmall())
+                    .into_any_element(),
+            );
+            continue;
+        }
+        let (n_drag, n_menu) = (name.clone(), name.clone());
+        out.push(
+            div()
+                .id(gpui::SharedString::from(format!("marker-{name}")))
+                .absolute()
+                .left(relative(pos(frame)))
+                .top(px(2.0))
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl(px(2.0))
+                .pr_1()
+                .h(px(15.0))
+                .border_l_2()
+                .border_color(theme::gray(12))
+                .bg(theme::gray(4))
+                .rounded_r_sm()
+                .cursor_grab()
+                .text_size(px(10.0))
+                .text_color(theme::gray(12))
+                .child(name.clone())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count == 2 {
+                            begin_rename(ws, &n_drag, window, cx);
+                            return;
+                        }
+                        let frame0 = ws.project.marker_frame(&n_drag).unwrap_or(0);
+                        let key = ws.next_gesture();
+                        ws.tl.drag = Some(KeyDrag::Marker { name: n_drag.clone(), start_x: f32::from(ev.position.x), frame0, key });
+                        ws.set_frame(frame0, cx);
+                    }),
+                )
+                .context_menu({
+                    let entity = cx.entity();
+                    move |menu, window, _| {
+                        let n = n_menu.clone();
+                        menu.item(PopupMenuItem::new("Delete marker").icon(theme::ricon("trash")).on_click(window.listener_for(
+                            &entity,
+                            move |ws, _, _, cx| {
+                                ws.apply(Command::DeleteMarker { name: n.clone() }, None, cx);
+                            },
+                        )))
+                    }
+                })
+                .into_any_element(),
+        );
+    }
+    let comments: Vec<(String, i64, Option<NodeId>, bool)> =
+        ws.project.comments.iter().map(|c| (c.id.clone(), c.frame, c.node.clone(), c.resolved)).collect();
+    for (id, frame, node, resolved) in comments {
+        out.push(
+            div()
+                .id(gpui::SharedString::from(format!("pin-{id}")))
+                .absolute()
+                .left(relative(pos(frame)))
+                .ml(px(-6.0))
+                .top(px(3.0))
+                .cursor_pointer()
+                .child(theme::icon("comment", 13.0, if resolved { theme::gray(8) } else { theme::gray(12) }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ws, _, _, cx| {
+                        cx.stop_propagation();
+                        crate::comments::jump(ws, frame, node.clone(), cx);
+                        ws.tl.tab = 2;
+                    }),
+                )
+                .into_any_element(),
+        );
+    }
+    out
+}
+
+fn begin_rename(ws: &mut Workspace, name: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    use gpui_component::input::{InputEvent, InputState};
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(name.to_string()));
+    let old = name.to_string();
+    cx.subscribe_in(&input, window, move |ws, input, ev: &InputEvent, window, cx| match ev {
+        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+            let to = input.read(cx).value().trim().to_string();
+            ws.tl.renaming = None;
+            if !to.is_empty() && to != old {
+                ws.apply(Command::RenameMarker { name: old.clone(), to }, None, cx);
+            }
+            window.focus(&ws.focus, cx);
+            cx.notify();
+        }
+        _ => {}
+    })
+    .detach();
+    input.update(cx, |i, cx| {
+        i.focus(window, cx);
+        i.select_all(window, cx);
+    });
+    ws.tl.renaming = Some((name.to_string(), input));
+    cx.notify();
 }
 
 fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspace>) -> impl IntoElement {
