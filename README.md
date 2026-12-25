@@ -1,24 +1,131 @@
 # Kompy
 
-A local, node-based compositor in Rust: a node graph like Nuke or Fusion,
-layers and keyframes like After Effects, and a Figma-style UI. A person and an
-AI agent (over MCP) edit the same live project. Everything runs locally: no
-accounts, telemetry, cloud or network listeners.
+Kompy is a local, node-based compositor written in Rust: a node graph like
+Nuke or Fusion, layers and keyframes like After Effects, and a Figma-style
+editor. A person and an AI agent edit the same live project; the agent
+connects over MCP. Everything runs on your machine: no accounts, telemetry,
+cloud services or network listeners (the agent socket is a Unix socket).
 
-Status: early. See [DESIGN.md](DESIGN.md) for the architecture and the
-current state of each milestone.
+Status: working, early. macOS on Apple Silicon is the developed platform.
+See [DESIGN.md](DESIGN.md) for the architecture and a per-milestone status.
 
-## Build
+## Features
 
-Requires Rust 1.100+ and, for video, `ffmpeg` on `PATH`.
+**Nodes** (each is a manifest plus a WGSL shader in `crates/render/nodes`):
+
+| Category | Nodes |
+| --- | --- |
+| Inputs | image, image sequence, video, SVG, solid, gradient, text, shape (rectangle, ellipse, polygon, star, bezier path; fill and stroke) |
+| Compositing | merge (18 blend modes, premultiplied), transform, crop, premultiply, unpremultiply, shuffle, matte (alpha and luma, normal and inverted) |
+| Effects | blur, sharpen, glow, drop shadow, levels, curves, hue/saturation, exposure, invert, chroma key, noise, distort (wave, twirl, bulge, ripple) |
+| Masks | rectangle, ellipse, bezier; feather, expansion, invert, opacity, add/subtract/intersect/difference chaining, animated points |
+| Outputs | viewer, export |
+
+Every effect marked maskable gets a `mask` input and a `mix` param. Any
+number, color, point or path parameter can be keyframed (hold, linear, bezier
+easing). Nodes have After Effects style time ranges (trim and slide).
+
+**Rendering:** wgpu compute shaders, linear light, premultiplied alpha,
+16-bit float by default (32-bit optional). Only nodes downstream of a change
+re-render (content-hash cache, GPU texture pool with a memory budget).
+
+**Editor:** grayscale UI (Radix gray scale, Raycast icons, gpui-ce components):
+infinite graph canvas, viewer showing the GPU texture directly, inspector,
+timeline with layer bars and keyframes, floating toolbar, command palette,
+export dialog, drag-and-drop import, undo for everything including the
+agent's edits.
+
+**Agent tools (MCP):** get_project, get_node, get_timeline, list_node_kinds
+(with JSON schemas), add_node, delete_node, connect, disconnect, set_params,
+set_keyframes, delete_keyframes, set_time_range, set_mask_path, apply_batch
+(atomic, one undo step), undo, redo, save_project, render_frame (returns a
+PNG), export_start, export_status, export_cancel, list_encoders. Errors say
+what was wrong and what is valid. Agent file access is limited to the project
+folder and paths the person approved in
+`~/Library/Application Support/kompy/approved_paths.json`.
+
+**Export:** H.264, H.265, AV1, VP9, ProRes 422/422 HQ/4444 (with alpha),
+DNxHR LB/SQ/HQ/HQX/444 in MP4, MOV, MKV or WebM; PNG, JPEG, TIFF, OpenEXR
+and WebP sequences; animated GIF. Settings for size, frame rate, quality or
+bitrate, bit depth, chroma subsampling and alpha, validated before anything
+starts. Hardware encoders (VideoToolbox) are used when available.
+
+## Build and run
+
+Requires Rust 1.100+ and `ffmpeg`/`ffprobe` on `PATH` (for video input and
+export; images work without them).
 
 ```
-cargo run --release -p kompy-app
+cargo run --release -p kompy-app -- path/to/project.kompy   # the editor
+cargo run --release -p kompy                                 # the CLI (prints usage)
 cargo test --workspace
 ```
 
-Currently developed on macOS (Apple Silicon).
+CLI:
+
+```
+kompy render <project> --node <id|name> [--frame N] [--scale S] -o out.png
+kompy export <project> --node <id|name> --out file.mov --codec prores_4444
+kompy encoders
+kompy mcp [--project <dir>]        stdio bridge to the running app
+kompy mcp --headless <dir>         MCP server without the app
+```
+
+## Connecting an agent
+
+With the editor running, point an MCP client at the stdio bridge. For Claude
+Code:
+
+```
+claude mcp add kompy -- /path/to/target/release/kompy mcp
+```
+
+The bridge finds the running app's socket (pass `--project DIR` if several
+projects are open). The agent's edits appear live, are marked with a sparkle
+icon and "Edited by agent", and can be undone by the person.
+
+Without the app (scripts, CI, servers):
+
+```
+claude mcp add kompy -- /path/to/target/release/kompy mcp --headless /path/to/project.kompy
+```
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| Cmd-K | Command palette |
+| Cmd-Z / Shift-Cmd-Z | Undo / redo |
+| Cmd-S | Save |
+| Cmd-I | Import media |
+| Cmd-E | Export |
+| Cmd-D | Duplicate selection |
+| Cmd-A | Select all |
+| Cmd-B | Toggle bypass |
+| Cmd-1 / Cmd-2 / Cmd-3 | Graph / split / viewer |
+| Cmd-0 | Fit viewer |
+| Delete | Delete selection |
+| Space | Play / pause (hold and drag to pan) |
+| Left / Right (Shift) | Step 1 (10) frames |
+| Home / End | First / last frame |
+| F | Frame all nodes |
+| 1 | Connect selection to the viewer |
+| Tab | Cycle graph, split, viewer |
+| Esc | Clear selection |
+
+## Project format
+
+A project is a folder with a versioned, pretty-printed `project.json` that
+diffs cleanly in git: stable random ids, rational frame rates
+(`{"num": 24000, "den": 1001}`), media paths relative to the folder, schema
+migrations, atomic saves and autosave. `.cache/` is disposable.
 
 ## License
 
-MIT OR Apache-2.0.
+MIT OR Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). Third-party assets
+are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Kompy does not bundle FFmpeg; it runs the `ffmpeg` it finds on `PATH` (or
+`KOMPY_FFMPEG`). Homebrew's FFmpeg is GPL because it links x264 and x265;
+anyone redistributing Kompy together with an FFmpeg build must follow that
+build's license.

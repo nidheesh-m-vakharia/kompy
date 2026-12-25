@@ -108,11 +108,12 @@ async fn export_node_settings_drive_an_export() {
     )
     .await;
     assert_ne!(r.is_error, Some(true), "{}", text(&r));
-    let r = call("export_start", json!({"export_node": "out"})).await;
-    assert!(r.is_error == Some(true) && text(&r).contains("does not exist"), "{}", text(&r));
-    std::fs::create_dir_all(proj.path().join("renders")).unwrap();
+    // The output folder does not exist yet; an allowed path gets it created
+    // (agents have no other way to make one).
+    assert!(!proj.path().join("renders").exists());
     let r = call("export_start", json!({"export_node": "out"})).await;
     assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    assert!(proj.path().join("renders").is_dir());
     let id = serde_json::from_str::<Json>(&text(&r)).unwrap()["job_id"].as_u64().unwrap();
     let mut last = Json::Null;
     for _ in 0..400 {

@@ -789,6 +789,14 @@ impl KompyServer {
             }
             Err(e) => return fail(e),
         }
+        // The path is allowed, so its folder may be created (agents have no
+        // other way to make one, e.g. renders/ inside the project).
+        if let Some(parent) = s.output.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return fail(format!("could not create the output folder {}: {e}", parent.display()));
+        }
         if let Some(v) = a.start {
             s.start = v;
         }

@@ -289,4 +289,75 @@ edge; offscreen nodes are culled so 500 nodes stay cheap.
 
 ## 12. Status
 
-Updated at the end of each milestone; see README for the current summary.
+As of December 2026, on macOS 26 / Apple M4 Pro.
+
+**M1, GPU frame in GPUI without a CPU copy: works.** gpui-ce `custom-gpu`
+shares GPUI's wgpu device; the viewer samples the render texture directly.
+Requires the vendored `gpui_ce_macos` deadlock patch (section 3).
+
+**M2, core, commands, undo, save/load, headless render: works.** Typed
+commands validated against node specs, snapshot undo/redo with actor
+attribution, drag coalescing, atomic batches, versioned project.json with
+migrations, atomic save and autosave. Headless image, blur, merge to PNG.
+
+**M3, graph canvas, inspector, viewer: works, with gaps.** Infinite canvas
+(pan, zoom, snapping to a grid, marquee, wire dragging, context menus),
+component-based inspector, viewer with zoom and pan, resizable panels,
+command palette. Gaps: no on-canvas transform handles or path editing in the
+viewer yet; snapping is grid-only (no alignment guides).
+
+**M4, MCP server with frame rendering: works.** 22 tools over rmcp; the app
+listens on a per-user Unix socket, `kompy mcp` bridges stdio to it, and
+`kompy mcp --headless` runs without the app. Agent edits are attributed and
+undoable. Gap: no in-app prompt to approve a path outside the project (the
+approvals file and API exist).
+
+**M5, video input, timeline, keyframes: partly.** Video and image-sequence
+input through ffmpeg (seek, rational frame rates, time offsets), layer bars
+with trim and slide, keyframes with hold/linear/bezier interpolation, key
+rows for the selected layer. Gaps: keyframes cannot yet be dragged in time
+or have their interpolation changed in the UI, and there is no curve editor.
+Audio is only passed through on export (re-encoded), not played.
+
+**M6, masks, shapes, SVG, effects library: works, with gaps.** Rectangle,
+ellipse and bezier masks (SDF feather and expansion, invert, combine modes,
+animated points), vector shapes with fill and stroke, SVG import, text, and
+the effects listed in the README, each a manifest plus WGSL with a generic
+mask/mix pass. Gaps: SVG `<text>` is not drawn; an open path's stroke also
+strokes its closing edge; effects process the full frame (no region of
+interest); very large blur radii sample sparsely rather than downsampling.
+
+**M7, full export: works, with gaps.** Codecs, containers, stills and
+sequences as listed in the README, validated before starting, VideoToolbox
+when present, progress and cancel, audio passthrough. Gaps: video uses the
+BT.709 OETF, so exports can look lighter in the shadows than the viewer in
+some players; WebP is lossless only; GIF alpha is 1-bit. In a debug build a
+30-frame 1080p render (text, matte, glow over video) downscaled to 640x360
+H.265 took 9.4 s; release-build export speed is not yet measured.
+
+**M8, performance pass: not done.** None of the targets (500-node canvas at
+60 fps, 33 ms parameter-to-preview, 1080p30 playback, sub-second cold start)
+has been measured yet. What exists: incremental re-render by content hash,
+texture pool with an LRU budget, a background render thread with
+latest-wins requests, half resolution while dragging values, culling of
+offscreen graph nodes.
+
+**Acceptance ("done when").** `crates/agent/tests/acceptance.rs` drives the
+whole scenario over MCP from an empty project: video plate, text, an
+ellipse mask through a matte, and a glow, added in one atomic batch, then
+the mask keyframed to open over the first second.
+Rendered frames are checked: 0% bright text pixels at frame 0 (mask closed),
+3.7% at frame 29 (open). A deliberate mistake (glow intensity 20) is caught
+from the frame because the lit area is 3.1x the bare text's, then undone
+(2.16x afterwards, so the glow is still present). The export is H.265,
+verified with ffprobe as hevc, 30 frames, 640x360. In the same live session
+the person undoes the agent's last edit, and the saved project reopens with
+the animation intact. `crates/cli/tests/mcp_stdio.rs` exercises the real
+`kompy mcp --headless` binary over stdio. The person-side check uses the
+session API rather than clicking through the GUI.
+
+**Tests:** core (commands, undo, keyframes, round trips, paths), render
+(alpha and blend math, incremental evaluation, 32 golden images for effects,
+masks, shapes, text, SVG, video time mapping), media (video decode against
+ffmpeg, real H.264/H.265/ProRes exports, export validation), agent (tools,
+batch atomicity, error text, path policy, socket transport, acceptance).
