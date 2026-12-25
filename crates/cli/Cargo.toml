@@ -8,4 +8,7 @@ license.workspace = true
 kompy-core.workspace = true
 kompy-render.workspace = true
 kompy-media.workspace = true
+kompy-agent = { path = "../agent" }
 anyhow.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "time"] }
+serde_json.workspace = true

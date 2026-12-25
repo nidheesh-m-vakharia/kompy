@@ -5,6 +5,7 @@ pub mod anim;
 pub mod command;
 pub mod file;
 pub mod model;
+pub mod policy;
 pub mod session;
 pub mod spec;
 pub mod value;

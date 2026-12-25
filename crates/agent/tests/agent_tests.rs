@@ -1,0 +1,236 @@
+//! Drives the MCP server in-process over a duplex pipe with a real rmcp client.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use kompy_agent::{KompyServer, RenderFn, RenderJob};
+use kompy_core::{Actor, Session, SharedSession};
+use kompy_media::encode::FrameEncoding;
+use kompy_render::{Encoding, Gpu, Readback, RenderRequest, Renderer};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock, Implementation};
+use rmcp::service::RunningService;
+use rmcp::{ClientHandler, RoleClient, ServiceExt};
+use serde_json::{Value as Json, json};
+
+#[derive(Clone)]
+struct TestClient;
+
+impl ClientHandler for TestClient {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(ClientCapabilities::default(), Implementation::new("test-agent", "1.0"))
+    }
+}
+
+fn render_fn() -> (RenderFn, Arc<kompy_core::Catalog>) {
+    let gpu = Gpu::headless().expect("GPU");
+    let renderer = Renderer::new(gpu.clone()).unwrap();
+    let catalog = renderer.catalog().clone();
+    let readback = Readback::new(&gpu);
+    let state = std::sync::Mutex::new((renderer, readback));
+    let f: RenderFn = Arc::new(move |job: RenderJob| {
+        let mut st = state.lock().unwrap();
+        let (r, rb) = &mut *st;
+        let out = r.render(&RenderRequest { project: &job.project, dir: job.dir.as_deref(), node: &job.node, frame: job.frame, scale: job.scale })?;
+        let enc = match job.encoding {
+            FrameEncoding::SrgbStraight => Encoding::SrgbStraight,
+            FrameEncoding::Bt709Straight => Encoding::Bt709Straight,
+            FrameEncoding::LinearPremultiplied => Encoding::LinearPremultiplied,
+        };
+        rb.read(r.gpu(), &out.tex, enc)
+    });
+    (f, catalog)
+}
+
+struct Harness {
+    client: RunningService<RoleClient, TestClient>,
+    session: SharedSession,
+    _dir: tempfile::TempDir,
+}
+
+async fn start() -> Harness {
+    let (render, catalog) = render_fn();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::with_project(catalog, Default::default(), Some(dir.path().to_path_buf()));
+    s.apply(
+        kompy_core::Command::SetSettings { settings: kompy_core::Settings { width: 64, height: 36, duration: 10, ..Default::default() } },
+        Actor::User,
+    )
+    .unwrap();
+    s.save(None).unwrap();
+    let session = s.into_shared();
+    let (server_io, client_io) = tokio::io::duplex(1 << 16);
+    let server = KompyServer::new(session.clone(), render);
+    tokio::spawn(async move {
+        server.serve(server_io).await.unwrap().waiting().await.unwrap();
+    });
+    let client = TestClient.serve(client_io).await.unwrap();
+    Harness { client, session, _dir: dir }
+}
+
+async fn call(h: &Harness, tool: &'static str, args: Json) -> CallToolResult {
+    let p = CallToolRequestParams::new(tool).with_arguments(args.as_object().cloned().unwrap_or_default());
+    h.client.call_tool(p).await.unwrap()
+}
+
+fn text(r: &CallToolResult) -> String {
+    r.content
+        .iter()
+        .filter_map(|c| match c {
+            ContentBlock::Text(t) => Some(t.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn is_err(r: &CallToolResult) -> bool {
+    r.is_error == Some(true)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_tools_with_schemas() {
+    let h = start().await;
+    let tools = h.client.list_all_tools().await.unwrap();
+    let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+    for want in [
+        "get_project", "get_node", "get_timeline", "list_node_kinds", "add_node", "delete_node", "connect", "disconnect",
+        "set_params", "set_keyframes", "delete_keyframes", "set_time_range", "set_mask_path", "apply_batch", "undo", "redo",
+        "render_frame", "export_start", "export_status", "export_cancel", "list_encoders", "save_project",
+    ] {
+        assert!(names.iter().any(|n| n == want), "missing tool {want}; have {names:?}");
+    }
+    let r = call(&h, "list_node_kinds", json!({"kind": "blur"})).await;
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(v["params"]["properties"]["radius"]["maximum"], json!(500.0));
+    assert_eq!(v["inputs"][0]["name"], json!("source"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_are_attributed_undoable_and_render() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "bg", "params": {"color": [1.0, 0.0, 0.0, 1.0]}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "blur", "name": "Soft", "position": [0, 140], "inputs": {"source": "bg"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    // Attributed to the client's name from initialize.
+    let hist = h.session.lock().history();
+    assert!(hist.iter().skip(1).all(|e| e.actor == Actor::Agent("test-agent".into())), "{hist:?}");
+
+    // render_frame returns a PNG of the requested node.
+    let r = call(&h, "render_frame", json!({"node": "Soft", "scale": 1.0})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let img = r.content.iter().find_map(|c| match c {
+        ContentBlock::Image(i) => Some(i.clone()),
+        _ => None,
+    });
+    let img = img.expect("image content");
+    assert_eq!(img.mime_type, "image/png");
+    let png = base64::engine::general_purpose::STANDARD.decode(&img.data).unwrap();
+    let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (64, 36));
+    assert_eq!(decoded.get_pixel(32, 18).0, [255, 0, 0, 255]);
+
+    // Default node: no viewer, so the bottom-most node (the blur).
+    let r = call(&h, "render_frame", json!({})).await;
+    assert!(!is_err(&r) && text(&r).contains("node n_"), "{}", text(&r));
+
+    // The person can undo the agent's edit.
+    h.session.lock().undo(Actor::User);
+    assert!(h.session.lock().project().find("Soft").is_none());
+    let r = call(&h, "redo", json!({})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert!(h.session.lock().project().find("Soft").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn errors_say_what_is_valid() {
+    let h = start().await;
+    call(&h, "add_node", json!({"kind": "blur", "id": "b"})).await;
+    let r = call(&h, "set_params", json!({"node": "b", "params": {"radius": 9000}})).await;
+    assert!(is_err(&r) && text(&r).contains("in [0, 500]"), "{}", text(&r));
+    let r = call(&h, "connect", json!({"from": "b", "to": "b", "port": "src"})).await;
+    assert!(is_err(&r) && text(&r).contains("has inputs: source"), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "nope"})).await;
+    assert!(is_err(&r) && text(&r).contains("valid kinds:"), "{}", text(&r));
+    let r = call(&h, "set_keyframes", json!({"node": "b", "param": "radius", "keys": [{"frame": 1, "value": 3, "interp": "wobbly"}]})).await;
+    assert!(is_err(&r) && text(&r).contains("use hold, linear or bezier"), "{}", text(&r));
+    let r = call(&h, "render_frame", json!({"frame": 99})).await;
+    assert!(is_err(&r) && text(&r).contains("outside the project (0..10)"), "{}", text(&r));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_is_atomic_and_one_undo_step() {
+    let h = start().await;
+    let before = h.session.lock().history().len();
+    let r = call(
+        &h,
+        "apply_batch",
+        json!({"commands": [
+            {"op": "add_node", "kind": "solid", "id": "a"},
+            {"op": "add_node", "kind": "blur", "id": "b", "inputs": {"source": "a"}},
+            {"op": "set_param", "node": "b", "param": "radius", "value": -1}
+        ]}),
+    )
+    .await;
+    assert!(is_err(&r) && text(&r).contains("batch command 2"), "{}", text(&r));
+    assert!(h.session.lock().project().nodes.is_empty(), "nothing applied");
+    let r = call(
+        &h,
+        "apply_batch",
+        json!({"commands": [
+            {"op": "add_node", "kind": "solid", "id": "a"},
+            {"op": "add_node", "kind": "blur", "id": "b", "inputs": {"source": "a"}},
+            {"op": "set_keyframe", "node": "b", "param": "radius", "frame": 0, "value": 0},
+            {"op": "set_keyframe", "node": "b", "param": "radius", "frame": 9, "value": 30}
+        ]}),
+    )
+    .await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(h.session.lock().history().len(), before + 1);
+    let r = call(&h, "get_timeline", json!({})).await;
+    assert!(text(&r).contains("\"radius\""), "{}", text(&r));
+    let r = call(&h, "undo", json!({})).await;
+    assert!(!is_err(&r));
+    assert!(h.session.lock().project().nodes.is_empty());
+    let r = call(&h, "apply_batch", json!({"commands": [{"kind": "solid"}]})).await;
+    assert!(is_err(&r) && text(&r).contains("needs \"op\""), "{}", text(&r));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_file_access_is_restricted_to_project_and_approved_paths() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "image", "params": {"file": "/etc/hosts"}})).await;
+    assert!(is_err(&r) && text(&r).contains("not allowed") && text(&r).contains("approve"), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "image", "id": "i", "params": {"file": "media/plate.png"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "apply_batch", json!({"commands": [{"op": "set_param", "node": "i", "param": "file", "value": "../../outside.png"}]})).await;
+    assert!(is_err(&r) && text(&r).contains("not allowed"), "{}", text(&r));
+    let r = call(&h, "export_start", json!({"output": "/tmp/kompy_agent_escape.mp4", "codec": "h264"})).await;
+    assert!(is_err(&r) && text(&r).contains("not allowed"), "{}", text(&r));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_validates_then_runs() {
+    let h = start().await;
+    call(&h, "add_node", json!({"kind": "solid", "id": "s", "params": {"color": [0.2, 0.4, 0.8, 1.0]}})).await;
+    let r = call(&h, "export_start", json!({"output": "out.mp4", "codec": "h264", "alpha": true})).await;
+    assert!(is_err(&r) && text(&r).contains("does not carry alpha") && text(&r).contains("Fix:"), "{}", text(&r));
+    let r = call(&h, "export_start", json!({"output": "out_####.png", "codec": "png", "end": 3})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    let id = v["job_id"].as_u64().unwrap();
+    for _ in 0..200 {
+        let r = call(&h, "export_status", json!({"job_id": id})).await;
+        let v: Json = serde_json::from_str(&text(&r)).unwrap();
+        if v["state"] != json!("running") {
+            assert_eq!(v["state"], json!("done"), "{v}");
+            assert_eq!(v["frames_done"], json!(3));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    for f in 0..3 {
+        assert!(dir.join(format!("out_{f:04}.png")).exists());
+    }
+}

@@ -5,6 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+kompy-core.workspace = true
 anyhow.workspace = true
 image.workspace = true
 half.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+exr = "1.74"
+
+[dev-dependencies]
+tempfile.workspace = true

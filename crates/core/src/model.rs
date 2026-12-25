@@ -121,6 +121,15 @@ impl Project {
         self.nodes.get(id_or_name).or_else(|| self.nodes.values().find(|n| n.name == id_or_name))
     }
 
+    /// The node to show or render when none is named: the first viewer node
+    /// with an input, else the lowest node in the graph (graphs flow down).
+    pub fn default_output(&self) -> Option<&Node> {
+        self.nodes
+            .values()
+            .find(|n| n.kind == "viewer" && !n.inputs.is_empty())
+            .or_else(|| self.nodes.values().max_by(|a, b| a.position[1].total_cmp(&b.position[1])))
+    }
+
     /// Nodes that read from `id`, as (node, port) pairs.
     pub fn downstream_links(&self, id: &str) -> Vec<(NodeId, String)> {
         self.nodes

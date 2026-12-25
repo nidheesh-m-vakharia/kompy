@@ -1,0 +1,25 @@
+{
+  "kind": "export",
+  "label": "Export",
+  "category": "Output",
+  "doc": "Renders its input to a file. Holds the export settings; start an export from the inspector, the CLI (kompy export) or the agent's export_start tool. End frame -1 means the project's last frame.",
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "output", "label": "Output", "type": "file", "default": "export.mp4",
+      "doc": "Output path, relative to the project folder. The extension picks the container: .mp4 .mov .mkv .webm .gif, or .png .jpg .tif .exr .webp (use # for sequences, e.g. frames/f_####.png)." },
+    { "name": "codec", "label": "Codec", "type": "enum", "default": "h264",
+      "options": ["h264", "h265", "av1", "vp9", "prores_422", "prores_422_hq", "prores_4444", "dnxhr_lb", "dnxhr_sq", "dnxhr_hq", "dnxhr_hqx", "dnxhr_444", "png", "jpeg", "tiff", "exr", "webp", "gif"] },
+    { "name": "quality", "label": "Quality", "type": "int", "min": 0, "max": 100, "default": 75,
+      "doc": "0-100, higher is better. Ignored when bitrate is above 0." },
+    { "name": "bitrate", "label": "Bitrate (kbps)", "type": "int", "min": 0, "max": 500000, "default": 0 },
+    { "name": "bit_depth", "label": "Bit depth", "type": "enum", "options": ["auto", "8", "10", "12", "16", "32"], "default": "auto" },
+    { "name": "chroma", "label": "Chroma", "type": "enum", "options": ["auto", "420", "422", "444"], "default": "auto" },
+    { "name": "alpha", "label": "Alpha", "type": "bool", "default": false },
+    { "name": "start", "label": "Start frame", "type": "int", "min": 0, "default": 0 },
+    { "name": "end", "label": "End frame", "type": "int", "min": -1, "default": -1,
+      "doc": "Exclusive. -1 exports to the end of the project." },
+    { "name": "width", "label": "Width", "type": "int", "min": 0, "max": 16384, "default": 0, "doc": "0 = project width." },
+    { "name": "height", "label": "Height", "type": "int", "min": 0, "max": 16384, "default": 0, "doc": "0 = project height." }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

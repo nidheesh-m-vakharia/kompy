@@ -1,22 +1,192 @@
-//! Headless Kompy: render frames from a project folder.
+//! Headless Kompy: render frames, export, and the MCP agent bridge.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use kompy_agent::{ExportManager, RenderFn, RenderJob};
 use kompy_core::{Actor, Command, Param, Session, Settings, Value};
+use kompy_media::encode::{Chroma, Codec, ExportSettings, FrameEncoding, JobState};
 use kompy_render::{Encoding, Gpu, Readback, RenderRequest, Renderer};
 
 const USAGE: &str = "usage:
   kompy render <project-dir> --node <id|name> [--frame N] [--scale S] -o <out.png>
-  kompy demo <project-dir> --image <file>   (writes a sample image -> blur -> merge project)";
+  kompy export <project-dir> (--export-node <id|name> | [--node <id|name>] --out <file> [--codec C])
+               [--start N] [--end N] [--quality Q] [--bitrate KBPS] [--bit-depth B] [--chroma 420|422|444]
+               [--alpha] [--width W] [--height H] [--no-hardware]
+  kompy encoders                          (export codecs and the encoder each would use)
+  kompy mcp [--project <dir>]             (stdio bridge to the running Kompy app's agent socket)
+  kompy mcp --headless <project-dir>      (MCP server over stdio without the app; creates the project if missing)
+  kompy demo <project-dir> --image <file> (writes a sample image -> blur -> merge project)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("render") => render(&args[1..]),
+        Some("export") => export(&args[1..]),
+        Some("encoders") => encoders(),
+        Some("mcp") => mcp(&args[1..]),
         Some("demo") => demo(&args[1..]),
         _ => bail!("{USAGE}"),
     }
+}
+
+/// A `RenderFn` over a headless GPU device, for headless MCP and export.
+fn headless_render_fn(gpu: Gpu, renderer: Renderer) -> RenderFn {
+    let readback = Readback::new(&gpu);
+    let state = std::sync::Mutex::new((renderer, readback));
+    Arc::new(move |job: RenderJob| {
+        let mut st = state.lock().unwrap();
+        let (renderer, readback) = &mut *st;
+        let r = renderer.render(&RenderRequest {
+            project: &job.project,
+            dir: job.dir.as_deref(),
+            node: &job.node,
+            frame: job.frame,
+            scale: job.scale,
+        })?;
+        let enc = match job.encoding {
+            FrameEncoding::SrgbStraight => Encoding::SrgbStraight,
+            FrameEncoding::Bt709Straight => Encoding::Bt709Straight,
+            FrameEncoding::LinearPremultiplied => Encoding::LinearPremultiplied,
+        };
+        readback.read(renderer.gpu(), &r.tex, enc)
+    })
+}
+
+fn encoders() -> Result<()> {
+    let enc = kompy_media::encode::Encoders::detect();
+    println!("ffmpeg: {}", enc.ffmpeg.as_deref().unwrap_or("not found"));
+    for (codec, e) in enc.summary() {
+        println!("{:<14} {}", codec.name(), e.unwrap_or_else(|| "unavailable".into()));
+    }
+    Ok(())
+}
+
+fn mcp(args: &[String]) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    if args.iter().any(|a| a == "--headless") {
+        let dir = PathBuf::from(flag(args, "--headless").context("--headless needs a project folder")?);
+        let gpu = Gpu::headless()?;
+        let renderer = Renderer::new(gpu.clone())?;
+        let catalog = renderer.catalog().clone();
+        let session = if dir.join(kompy_core::file::PROJECT_FILE).exists() {
+            Session::open(catalog, &dir)?
+        } else {
+            std::fs::create_dir_all(&dir)?;
+            let mut s = Session::with_project(catalog, Default::default(), Some(dir.clone()));
+            s.save(None)?;
+            s
+        }
+        .into_shared();
+        let render = headless_render_fn(gpu, renderer);
+        let autosave = session.clone();
+        return rt.block_on(async move {
+            // Autosave while the agent works; the agent can also call save_project.
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    let _ = autosave.lock().autosave();
+                }
+            });
+            kompy_agent::serve(session, render, tokio::io::join(tokio::io::stdin(), tokio::io::stdout())).await
+        });
+    }
+    let project = flag(args, "--project").map(PathBuf::from);
+    let socket = kompy_agent::find_socket(project.as_deref())?;
+    rt.block_on(kompy_agent::bridge_stdio(&socket))
+}
+
+fn export(args: &[String]) -> Result<()> {
+    let dir = PathBuf::from(args.first().context(USAGE)?);
+    let gpu = Gpu::headless()?;
+    let renderer = Renderer::new(gpu.clone())?;
+    let session = Session::open(renderer.catalog().clone(), &dir)?;
+    let project = Arc::new(session.project().clone());
+    let (node, mut s) = match flag(args, "--export-node") {
+        Some(id) => {
+            let n = project.find(id).with_context(|| format!("no node {id:?}"))?;
+            let s = kompy_agent::settings_from_export_node(&project, n, Some(&dir)).map_err(anyhow::Error::msg)?;
+            (n.id.clone(), s)
+        }
+        None => {
+            let node = match flag(args, "--node") {
+                Some(n) => project.find(n).with_context(|| format!("no node {n:?}"))?.id.clone(),
+                None => project.default_output().context("project is empty")?.id.clone(),
+            };
+            let out = flag(args, "--out").context("missing --out <file> (or use --export-node)")?;
+            let s = ExportSettings {
+                output: out.into(),
+                codec: Codec::H264,
+                start: 0,
+                end: project.settings.duration as i64,
+                width: None,
+                height: None,
+                frame_rate: None,
+                quality: None,
+                bitrate_kbps: None,
+                bit_depth: None,
+                chroma: None,
+                alpha: false,
+                hardware: true,
+                audio_from: None,
+                audio_offset_seconds: 0.0,
+            };
+            (node, s)
+        }
+    };
+    if let Some(c) = flag(args, "--codec") {
+        s.codec = Codec::parse(c).map_err(anyhow::Error::msg)?;
+    }
+    if let Some(o) = flag(args, "--out") {
+        s.output = o.into();
+    }
+    let num = |name: &str| -> Result<Option<i64>> {
+        flag(args, name).map(|v| v.parse::<i64>().with_context(|| format!("{name} must be an integer"))).transpose()
+    };
+    if let Some(v) = num("--start")? {
+        s.start = v;
+    }
+    if let Some(v) = num("--end")? {
+        s.end = v;
+    }
+    s.quality = num("--quality")?.map(|v| v as u8).or(s.quality);
+    s.bitrate_kbps = num("--bitrate")?.map(|v| v as u32).or(s.bitrate_kbps);
+    s.bit_depth = num("--bit-depth")?.map(|v| v as u8).or(s.bit_depth);
+    s.width = num("--width")?.map(|v| v as u32).or(s.width);
+    s.height = num("--height")?.map(|v| v as u32).or(s.height);
+    if let Some(c) = flag(args, "--chroma") {
+        s.chroma = Some(match c {
+            "420" => Chroma::C420,
+            "422" => Chroma::C422,
+            "444" => Chroma::C444,
+            o => bail!("--chroma {o:?} is invalid; use 420, 422 or 444"),
+        });
+    }
+    if args.iter().any(|a| a == "--alpha") {
+        s.alpha = true;
+    }
+    if args.iter().any(|a| a == "--no-hardware") {
+        s.hardware = false;
+    }
+    let render = headless_render_fn(gpu, renderer);
+    let exports = Arc::new(ExportManager::default());
+    let t = std::time::Instant::now();
+    let id = match exports.start(project, Some(dir.clone()), node, s, render) {
+        Ok(id) => id,
+        Err(problems) => {
+            for p in &problems {
+                eprintln!("- {} Fix: {}", p.message, p.fix);
+            }
+            bail!("export settings are invalid; nothing was written");
+        }
+    };
+    let info = exports.wait(id).context("export job vanished")?;
+    eprintln!("{:?}: {} frames via {} in {:?} -> {}", info.state, info.frames_done, info.encoder, t.elapsed(), info.output);
+    if info.state != JobState::Done {
+        bail!("export did not finish");
+    }
+    Ok(())
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {

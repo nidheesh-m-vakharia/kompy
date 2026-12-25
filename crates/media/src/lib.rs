@@ -1,5 +1,6 @@
-//! Media IO: still images now; video decode/encode through ffmpeg later.
+//! Media IO: still images, and export through ffmpeg.
 
+pub mod encode;
 pub mod still;
 
 pub use still::{Pixels, Transfer};
