@@ -132,6 +132,8 @@ pub struct Workspace {
     pub agent_render: Option<kompy_agent::RenderFn>,
     /// The MCP socket listener; dropping it removes the socket.
     pub agent: Option<kompy_agent::AgentHandle>,
+    /// The effect open in the code editor.
+    pub effect_editor: Option<crate::effects_panel::EffectEditor>,
     pub perf: Option<crate::perf::Perf>,
     space_held: bool,
     space_used: bool,
@@ -162,6 +164,7 @@ impl Workspace {
             }
         })
         .detach();
+        Self::watch_effects(cx);
         // Autosave every 30 s while dirty.
         let autosave = session.clone();
         cx.spawn(async move |_, cx| {
@@ -208,6 +211,7 @@ impl Workspace {
             export_progress: None,
             agent_render: None,
             agent: None,
+            effect_editor: None,
             perf: crate::perf::enabled().then(Default::default),
             space_held: false,
             space_used: false,
@@ -517,6 +521,13 @@ impl Workspace {
 
     /// Sends a render if what the viewer should show changed. At most one
     /// request is in flight; the next goes out when it returns.
+    /// Renders again although nothing in the project changed (an effect's
+    /// source changed underneath it).
+    pub fn force_render(&mut self) {
+        self.viewer.last_key = None;
+        self.request_render();
+    }
+
     pub fn request_render(&mut self) {
         let Some(worker) = &self.viewer.worker else { return };
         if self.viewer.in_flight {

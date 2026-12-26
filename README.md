@@ -27,6 +27,17 @@ Every effect marked maskable gets a `mask` input and a `mix` param. Any
 number, color, point or path parameter can be keyframed (hold, linear, bezier
 easing). Nodes have After Effects style time ranges (trim and slide).
 
+**Scripting:**
+
+- **Shader effects:** a GLSL (ShaderToy style) or WGSL file with a
+  `// @kompy` header becomes an `fx.<name>` node, with `// @param` lines as
+  inspector params. Built-in examples, a user library and a project
+  `effects/` folder, hot reload, and an in-app code editor with inline
+  compile errors. See docs/effects.md.
+- **Expressions:** any number, point or color param (effect params included)
+  can carry a JavaScript expression, After Effects style, with deterministic
+  `wiggle`, `noise` and `random`. See docs/expressions.md.
+
 **Rendering:** wgpu compute shaders, linear light, premultiplied alpha,
 16-bit float by default (32-bit optional). Only nodes downstream of a change
 re-render (content-hash cache, GPU texture pool with a memory budget).

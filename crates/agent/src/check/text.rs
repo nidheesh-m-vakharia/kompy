@@ -64,6 +64,9 @@ fn median(v: &mut [f32]) -> f32 {
     v[v.len() / 2]
 }
 
+/// Below this measured contrast the text is treated as not visible.
+const HIDDEN_RATIO: f32 = 1.1;
+
 pub fn contrast_ratio(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -149,13 +152,18 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
                     }
                 }
                 if bg_l.len() >= 8 {
-                    let text_l = if ink_l.len() >= 4 {
-                        median(&mut ink_l)
-                    } else {
-                        let c = n.param_at("color", t).and_then(|v| v.as_vec4()).unwrap_or([1.0; 4]);
-                        super::relative_luminance([c[0] as f32, c[1] as f32, c[2] as f32])
-                    };
-                    let ratio = contrast_ratio(text_l, median(&mut bg_l));
+                    let c = n.param_at("color", t).and_then(|v| v.as_vec4()).unwrap_or([1.0; 4]);
+                    let color_l = super::relative_luminance([c[0] as f32, c[1] as f32, c[2] as f32]);
+                    let bg = median(&mut bg_l);
+                    let text_l = if ink_l.len() >= 4 { median(&mut ink_l) } else { color_l };
+                    // Ink indistinguishable from the background although the
+                    // text's own color would stand out: the text is not shown
+                    // at this frame (masked, faded out or covered), which is
+                    // not a readability problem.
+                    if contrast_ratio(text_l, bg) < HIDDEN_RATIO && contrast_ratio(color_l, bg) >= HIDDEN_RATIO * 2.0 {
+                        continue;
+                    }
+                    let ratio = contrast_ratio(text_l, bg);
                     let e = worst_contrast.entry(n.id.clone()).or_insert((f32::MAX, frame, *size as f32));
                     if ratio < e.0 {
                         *e = (ratio, frame, *size as f32);

@@ -300,6 +300,21 @@ expression as arguments rather than set as globals. That makes `param()`
 re-entrant: one expression can read another layer's expression mid-run, and a
 resolution stack reports cycles.
 
+## 10c. Shader effects (effect files)
+
+A GLSL or WGSL file whose first line is a `// @kompy` header becomes a node
+kind `fx.<name>`; `// @param` lines become typed, animatable params. Effects
+with inputs are filters (they get `mask` and `mix` like other effects);
+effects without inputs are generators. Files come from three places, later
+ones shadowing earlier: built-in examples, the user library and the
+project's `effects/` folder. The app polls them once a second; a change
+reloads the registry and refreshes the catalog, so an edit re-renders the
+nodes using it. Compile
+errors are reported with the file's own line numbers. Params reach the
+shader through the same resolved values as every other node, so keyframes
+and expressions drive effect params with no extra code. Format and uniforms
+are in docs/effects.md.
+
 ## 11. Risks
 
 1. **GPUI fork churn.** gpui-ce is pinned exactly. If it stalls, the viewer

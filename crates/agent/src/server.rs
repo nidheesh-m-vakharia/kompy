@@ -20,6 +20,8 @@ use serde_json::{Value as Json, json};
 use crate::export::{ExportManager, settings_from_export_node};
 use crate::{RenderFn, RenderJob};
 
+#[path = "fx_tools.rs"]
+mod fx_tools;
 #[path = "layout_tools.rs"]
 mod layout_tools;
 #[path = "collab.rs"]
@@ -390,7 +392,7 @@ impl KompyServer {
 
     /// Shares an export manager (e.g. with the app's own export UI).
     pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() }
+        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() }
     }
 
     pub(crate) fn session(&self) -> &SharedSession {

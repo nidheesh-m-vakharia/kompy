@@ -414,6 +414,17 @@ fn node_panel(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Contex
                         ws.apply(Command::SetLock { node: lock_id.clone(), locked: !l }, None, cx);
                     }))
             })
+            .when(n.kind.starts_with("fx."), |d| {
+                let kind = n.kind.clone();
+                d.child(
+                    Button::new("edit-effect")
+                        .ghost()
+                        .small()
+                        .icon(theme::ricon("text"))
+                        .tooltip("Edit the effect's code")
+                        .on_click(window.listener_for(&entity, move |ws, _, window, cx| ws.open_effect_editor(&kind, window, cx))),
+                )
+            })
             .child(Button::new("node-menu").ghost().small().icon(theme::ricon("ellipsis")).dropdown_menu(|menu, _, _| {
                 menu.menu_with_icon("Connect to viewer", theme::ricon("eye"), Box::new(ConnectViewer))
                     .menu_with_icon("Duplicate", theme::ricon("duplicate"), Box::new(Duplicate))
