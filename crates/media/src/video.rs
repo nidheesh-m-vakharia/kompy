@@ -171,11 +171,18 @@ pub struct VideoDecoder {
     cache: VecDeque<(u64, std::sync::Arc<RawFrame>)>,
     cache_cap: usize,
     hwaccel: bool,
+    /// How many times ffmpeg was started (each seek outside the decode-ahead).
+    spawns: u64,
 }
 
 /// Restart ffmpeg instead of reading forward when the target is further
 /// ahead than this many frames.
 const MAX_SKIP: u64 = 48;
+
+/// Decoded frames kept per video, by memory: stepping backward re-decodes
+/// a run of frames before the target into this cache, so the next steps
+/// back are cache hits instead of one ffmpeg restart each.
+const CACHE_BYTES: usize = 384 << 20;
 
 impl VideoDecoder {
     pub fn open(path: &Path) -> Result<Self> {
@@ -183,11 +190,18 @@ impl VideoDecoder {
         if info.width == 0 || info.height == 0 {
             bail!("{} reports a {}x{} video stream", path.display(), info.width, info.height);
         }
-        Ok(Self { path: path.to_path_buf(), info, process: None, cache: VecDeque::new(), cache_cap: 8, hwaccel: cfg!(target_os = "macos") })
+        let frame_bytes = (info.width as usize * info.height as usize * 8).max(1);
+        let cache_cap = (CACHE_BYTES / frame_bytes).clamp(8, 48);
+        Ok(Self { path: path.to_path_buf(), info, process: None, cache: VecDeque::new(), cache_cap, hwaccel: cfg!(target_os = "macos"), spawns: 0 })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// How many times ffmpeg was started so far.
+    pub fn spawns(&self) -> u64 {
+        self.spawns
     }
 
     /// Straight RGBA in the file's encoding (not linearized), values 0..1.
@@ -223,12 +237,17 @@ impl VideoDecoder {
     }
 
     fn read(&mut self, index: u64) -> Result<RawFrame> {
+        let backward = self.process.as_ref().is_some_and(|p| index < p.next);
         let restart = match &self.process {
-            Some(p) => index < p.next || index > p.next + MAX_SKIP,
+            Some(p) => backward || index > p.next + MAX_SKIP,
             None => true,
         };
+        // Going backward, start a run of frames early and keep them: the
+        // following steps back are then cache hits.
+        let keep_from = if backward { index.saturating_sub(self.cache_cap as u64 - 1) } else { index };
         if restart {
-            self.process = Some(self.spawn(index)?);
+            self.process = Some(self.spawn(keep_from)?);
+            self.spawns += 1;
         }
         let (w, h) = (self.info.width, self.info.height);
         loop {
@@ -252,6 +271,12 @@ impl VideoDecoder {
             p.next += 1;
             if n == index {
                 return Ok(RawFrame { width: w, height: h, bytes: frame });
+            }
+            if n >= keep_from && !self.cache.iter().any(|(c, _)| *c == n) {
+                self.cache.push_back((n, std::sync::Arc::new(RawFrame { width: w, height: h, bytes: frame })));
+                while self.cache.len() > self.cache_cap.saturating_sub(1) {
+                    self.cache.pop_front();
+                }
             }
         }
     }

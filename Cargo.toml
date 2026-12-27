@@ -49,6 +49,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Image decoding runs per frame when the viewer scrubs proxies (JPEG);
+# unoptimized it is ~30x slower, so optimize it even in dev builds.
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
 [profile.release]
 debug = "line-tables-only"
 

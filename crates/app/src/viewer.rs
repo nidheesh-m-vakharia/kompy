@@ -52,7 +52,7 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
     let bounds_cell = ws.viewer_bounds.clone();
     let map = view_map(ws, window);
     ws.tools.map = Some(map);
-    let frame = ws.viewer.frame.as_ref().map(|f| (f.texture.clone(), f.width, f.height, f.render_ms, f.nodes_rendered));
+    let frame = ws.viewer.frame.as_ref().map(|f| (f.texture.clone(), f.width, f.height, f.render_ms, f.nodes_rendered, f.proxy));
     let zoom_label = match ws.viewer_zoom {
         None => format!("Fit {:.0}%", map.scale as f32 * window.scale_factor() * 100.0),
         Some(z) => format!("{:.0}%", z * 100.0),
@@ -74,7 +74,9 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
     });
     let marks = viewer_tools::marks(ws);
     let overlay = canvas(|_, _, _| {}, move |_, _, window, _| viewer_tools::paint(&marks, window)).absolute().size_full();
-    let stats = frame.as_ref().map(|(_, w, h, ms, n)| format!("{w}x{h}   {ms:.1} ms   {n} re-rendered"));
+    let stats = frame.as_ref().map(|(_, w, h, ms, n, proxy)| {
+        format!("{w}x{h}   {ms:.1} ms   {n} re-rendered{}", if *proxy { "   proxy" } else { "" })
+    });
     let empty = ws.project.nodes.is_empty();
     let error = ws.viewer.error.clone();
     let tool = ws.tools.tool;

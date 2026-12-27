@@ -56,6 +56,8 @@ pub struct RenderRequest<'a> {
 pub struct RenderStats {
     pub nodes_rendered: usize,
     pub cache_hits: usize,
+    /// Video frames read from a proxy instead of the original.
+    pub proxy_frames: usize,
 }
 
 struct CacheEntry {
@@ -103,6 +105,9 @@ pub struct Renderer {
     fx_pipelines: HashMap<(u64, Precision), fxpass::FxPipeline>,
     fx_generation: u64,
     pub stats: RenderStats,
+    /// Read heavy footage from its proxy when that has enough pixels for
+    /// the request (the viewer only; see `kompy_media::proxy`).
+    use_proxies: bool,
 }
 
 #[path = "fxpass.rs"]
@@ -157,7 +162,15 @@ impl Renderer {
             fx_pipelines: HashMap::new(),
             fx_generation: crate::fx::registry().generation(),
             stats: RenderStats::default(),
+            use_proxies: false,
         })
+    }
+
+    /// Lets this renderer read video proxies (building them as needed).
+    /// For the interactive viewer; exports and agent frames leave it off so
+    /// they always read the original.
+    pub fn set_use_proxies(&mut self, on: bool) {
+        self.use_proxies = on;
     }
 
     pub fn gpu(&self) -> &Gpu {
@@ -718,6 +731,18 @@ impl Renderer {
         );
         let view = texture.create_view(&Default::default());
         Tex { texture, view, width: frame.width, height: frame.height }
+    }
+
+    /// Uploads 8-bit RGBA bytes as they are (proxy frames): no conversion.
+    pub fn upload_rgba8(&self, width: u32, height: u32, bytes: &[u8]) -> Tex {
+        let texture = self.gpu.device.create_texture_with_data(
+            &self.gpu.queue,
+            &tex_desc(width, height, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytes,
+        );
+        let view = texture.create_view(&Default::default());
+        Tex { texture, view, width, height }
     }
 
     /// Uploads RGBA float pixels as an Rgba16Float texture.

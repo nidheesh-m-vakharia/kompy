@@ -87,7 +87,10 @@ pub const MIX_PARAM: &str = "mix";
 fn source_fields(source: Option<Source>) -> &'static [(&'static str, FieldTy)] {
     match source {
         // The file's color space (`kompy_core::color` transfer and gamut ids).
-        Some(Source::Image | Source::Sequence | Source::Video) => &[("media_transfer", FieldTy::I32), ("media_gamut", FieldTy::I32)],
+        Some(Source::Image | Source::Sequence) => &[("media_transfer", FieldTy::I32), ("media_gamut", FieldTy::I32)],
+        // Plus the original's size: a proxy texture is smaller but must land
+        // exactly where the original would.
+        Some(Source::Video) => &[("media_transfer", FieldTy::I32), ("media_gamut", FieldTy::I32), ("media_size", FieldTy::Vec2)],
         // Texture pixel that lands on `position` (text alignment anchor).
         Some(Source::Text) => &[("anchor", FieldTy::Vec2)],
         Some(Source::Svg) => &[],
