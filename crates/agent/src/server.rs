@@ -85,8 +85,9 @@ pub struct AddNodeArg {
     /// Graph position [x, y]; graphs flow downward.
     #[serde(default)]
     pub position: Option<[f32; 2]>,
-    /// Param name -> value (number, bool, string, [x, y], [r, g, b, a] linear
-    /// color, or {"keys": [...]} for animation). Unset params use defaults.
+    /// Param name -> value (number, bool, string, [x, y], a color as
+    /// [r, g, b, a] in linear ACEScg or "#rrggbb" sRGB hex, or
+    /// {"keys": [...]} for animation). Unset params use defaults.
     #[serde(default)]
     pub params: BTreeMap<String, Json>,
     /// Input port name -> upstream node id or name.
@@ -356,11 +357,14 @@ pub fn kind_schema(k: &NodeKindSpec) -> Json {
                 s.insert("type".into(), json!("boolean"));
             }
             ParamType::Color => {
-                s.insert("type".into(), json!("array"));
-                s.insert("items".into(), json!({"type": "number"}));
-                s.insert("minItems".into(), json!(4));
-                s.insert("maxItems".into(), json!(4));
-                s.insert("format".into(), json!("linear RGBA, straight alpha"));
+                s.insert(
+                    "anyOf".into(),
+                    json!([
+                        {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "linear ACEScg [r, g, b, a]"},
+                        {"type": "string", "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", "description": "sRGB hex, converted to ACEScg"}
+                    ]),
+                );
+                s.insert("format".into(), json!("linear ACEScg RGBA, straight alpha"));
             }
             ParamType::Point => {
                 s.insert("type".into(), json!("array"));
@@ -536,6 +540,11 @@ impl KompyServer {
             "dir": s.dir().map(|d| d.display().to_string()),
             "revision": s.revision(),
             "project": s.project(),
+            "color": {
+                "working_space": "ACEScg: scene-linear, AP1 primaries, ACES white; colors are [r, g, b, a] in it (or \"#rrggbb\" sRGB hex)",
+                "inputs": "converted from the color space each media file declares (colorspace param overrides)",
+                "outputs": {"video": "Rec.709 primaries, BT.1886 gamma 2.4", "stills": "sRGB", "exr": "ACEScg (linear AP1)", "viewer": "sRGB"},
+            },
             "history": s.history(),
             "can_redo": s.can_redo(),
         }))
@@ -552,7 +561,12 @@ impl KompyServer {
         let spec = s.catalog().get(&n.kind).map(kind_schema);
         // Expression params with their value at frame 0 (or the error).
         let expressions = expressions::describe_expressions(p, n, 0.0);
-        ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id), "expressions": expressions}))
+        // Media inputs: the color space they decode from, and why.
+        let color = kompy_render::color::input_color(s.dir(), n).map(|r| match r {
+            Ok(c) => json!({"colorspace": c.space.name(), "explicit": c.explicit, "assumed": c.assumed}),
+            Err(e) => json!({"error": format!("{e:#}")}),
+        });
+        ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id), "expressions": expressions, "input_color": color}))
     }
 
     #[tool(description = "Read the timeline: frame rate, duration, each node's time range (layer timing) and keyframes per animated param.")]
@@ -1054,9 +1068,14 @@ impl ServerHandler for KompyServer {
             .with_instructions(
             "Kompy is a node compositor. Inspect with get_project / list_node_kinds, edit with add_node, connect, \
              set_params, set_keyframes, set_mask_path or apply_batch (atomic, one undo step), look at results with \
-             render_frame, and export with export_start. Images are linear-light, premultiplied; colors are linear RGBA. \
-             Graphs flow downward; the viewer node shows its input. Your edits appear live in the person's editor, \
-             marked as yours, and they can undo them.",
+             render_frame, and export with export_start. Graphs flow downward; the viewer node shows its input. Your \
+             edits appear live in the person's editor, marked as yours, and they can undo them.\n\n\
+             COLOR: Kompy works in one fixed color space, scene-linear ACEScg (AP1 primaries), premultiplied. Color \
+             params are [r, g, b, a] in linear ACEScg, NOT sRGB: [1, 0, 0, 1] is ACEScg red, more saturated than sRGB \
+             red. To use an sRGB/hex color, pass a string like \"#ff6600\" and Kompy converts it. Media is converted \
+             into ACEScg from the color space its file declares (video tags and camera log metadata, ICC profiles, EXR \
+             chromaticities); set a media node's colorspace param only when a file is mis-tagged (check warns with \
+             colorspace_assumed). Exports convert out by format: video Rec.709 gamma 2.4, stills sRGB, EXR stays ACEScg.",
         )
     }
 }

@@ -28,7 +28,7 @@ There is no `Math.random` and no `Date`; use `random(seed)` and
 | --- | --- |
 | number | a number |
 | point | `[x, y]` (project pixels) |
-| color | `[r, g, b, a]` (linear, 0 to 1); `[r, g, b]` keeps the current alpha |
+| color | `[r, g, b, a]` in linear ACEScg (Kompy's working space, not sRGB); `[r, g, b]` keeps the current alpha |
 
 A single expression is returned as is. Several statements are fine too; the
 value of the last statement is the result:

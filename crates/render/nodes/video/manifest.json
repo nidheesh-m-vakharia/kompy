@@ -7,8 +7,7 @@
   "params": [
     { "name": "file", "label": "File", "type": "file", "default": "" },
     { "name": "fit", "label": "Fit", "type": "enum", "options": ["fit", "fill", "stretch", "none"], "default": "fit" },
-    { "name": "colorspace", "label": "Color space", "type": "enum", "options": ["auto", "bt709", "srgb", "linear"], "default": "auto",
-      "doc": "Transfer of the decoded values. auto uses the file's tag, defaulting to BT.709." }
+    {"name": "colorspace", "label": "Color space", "type": "enum", "options": ["auto", "srgb", "bt709", "linear", "display_p3", "rec2020", "acescg", "aces2065", "arri_logc3", "arri_logc4", "sony_slog3", "sony_slog3_cine", "panasonic_vlog", "canon_log3", "red_log3g10", "apple_log", "davinci_intermediate"], "default": "auto", "doc": "How the decoded values map into Kompy's working space (linear ACEScg). auto reads the file's color tags and camera metadata (S-Log3, LogC, V-Log, Apple Log...); untagged video is taken as Rec.709 and check reports it. Set it only for mis-tagged footage."}
   ],
   "passes": [{ "entry": "main", "inputs": ["media"] }]
 }

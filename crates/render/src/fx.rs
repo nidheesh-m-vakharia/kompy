@@ -63,7 +63,7 @@ pub enum Lang {
 pub enum ColorMode {
     /// Straight-alpha sRGB in and out, like a web canvas (the default).
     Display,
-    /// Kompy's linear light, premultiplied alpha.
+    /// Kompy's working space (linear ACEScg), premultiplied alpha.
     Linear,
 }
 
@@ -503,7 +503,7 @@ fn wrap(e: &Effect) -> (String, usize) {
     let display = e.color == ColorMode::Display;
     match e.lang {
         Lang::Glsl => {
-            s.push_str("vec3 _kLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }\n");
+            s.push_str(&format!("vec3 _kLinear(vec3 c) {{ return {} * mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }}\n", crate::color::rec709_to_work_literal("mat3")));
             s.push_str("void main() {\n");
             s.push_str("    iResolution = _k[0].xyz; iTime = _k[0].w; iTimeDelta = _k[1].x; iFrame = int(_k[1].y);\n");
             s.push_str("    uProgress = _k[1].z; uFrameRate = _k[1].w; iFrameRate = _k[1].w; iMouse = _k[2]; iDate = _k[7];\n");
@@ -520,7 +520,7 @@ fn wrap(e: &Effect) -> (String, usize) {
             s.push_str("}\n");
         }
         Lang::Wgsl => {
-            s.push_str("fn _kLinear(c: vec3<f32>) -> vec3<f32> { return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c < vec3<f32>(0.04045)); }\n");
+            s.push_str(&format!("fn _kLinear(c: vec3<f32>) -> vec3<f32> {{ return {} * select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c < vec3<f32>(0.04045)); }}\n", crate::color::rec709_to_work_literal("mat3x3<f32>")));
             s.push_str("@fragment\nfn _kompy_fs(@builtin(position) _kp: vec4<f32>) -> @location(0) vec4<f32> {\n");
             s.push_str("    iResolution = _kU.k[0].xyz; iTime = _kU.k[0].w; iTimeDelta = _kU.k[1].x; iFrame = i32(_kU.k[1].y);\n");
             s.push_str("    uProgress = _kU.k[1].z; uFrameRate = _kU.k[1].w; iFrameRate = _kU.k[1].w; iMouse = _kU.k[2]; iDate = _kU.k[7];\n");
@@ -595,10 +595,11 @@ pub fn compile(e: &Effect) -> Result<naga::Module, Vec<FxError>> {
     Ok(module)
 }
 
-/// Linear -> sRGB transfer for color params in display mode.
-fn encode_srgb(x: f64) -> f64 {
-    let x = x.clamp(0.0, 1.0);
-    if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+/// A working-space color param as the sRGB value a display-mode shader expects.
+fn display_color(c: [f64; 4]) -> [f32; 4] {
+    use kompy_core::color::{Gamut, Transfer, apply};
+    let rgb = apply(Gamut::Rec709.from_working(), [c[0], c[1], c[2]]).map(|v| Transfer::Srgb.encode(v).unwrap_or(0.0) as f32);
+    [rgb[0], rgb[1], rgb[2], c[3] as f32]
 }
 
 /// Timing of one evaluation.
@@ -627,7 +628,7 @@ pub fn pack(e: &Effect, size: [f32; 2], scale: f32, time: &FxTime, channels: &[O
         k[PARAM_BASE + i] = match (&p.ty, v) {
             (ParamType::Enum { options }, Value::String(s)) => [options.iter().position(|o| o == s).unwrap_or(0) as f32, 0.0, 0.0, 0.0],
             (ParamType::Color, Value::Vec4(c)) => match e.color {
-                ColorMode::Display => [encode_srgb(c[0]) as f32, encode_srgb(c[1]) as f32, encode_srgb(c[2]) as f32, c[3] as f32],
+                ColorMode::Display => display_color(*c),
                 ColorMode::Linear => [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
             },
             // Points are project pixels from the frame centre (y down); the

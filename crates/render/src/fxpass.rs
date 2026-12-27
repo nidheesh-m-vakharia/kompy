@@ -50,7 +50,8 @@ fn encode(c: vec3<f32>) -> vec3<f32> {{
 }}
 
 // Flips rows (shaders see the origin at the bottom-left, as in WebGL) and,
-// in display mode, converts linear premultiplied to straight sRGB.
+// in display mode, converts the working space (linear ACEScg, premultiplied)
+// to straight sRGB.
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let size = textureDimensions(src);
@@ -58,7 +59,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     var c = textureLoad(src, vec2<i32>(i32(id.x), i32(size.y - 1u - id.y)), 0);
     if (mode.x == 1u) {{
         let rgb = select(c.rgb / c.a, vec3<f32>(0.0), c.a <= 0.0);
-        c = vec4<f32>(encode(rgb), clamp(c.a, 0.0, 1.0));
+        c = vec4<f32>(encode(work_to_rec709(rgb)), clamp(c.a, 0.0, 1.0));
     }}
     textureStore(dst, vec2<i32>(id.xy), c);
 }}
@@ -168,7 +169,7 @@ impl Renderer {
             .or_insert_with(|| {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("fx prepare"),
-                    source: wgpu::ShaderSource::Wgsl(prepare_source(precision).into()),
+                    source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::color::wgsl_library(), prepare_source(precision)).into()),
                 });
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("fx prepare"),

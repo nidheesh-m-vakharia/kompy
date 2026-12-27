@@ -263,7 +263,8 @@ fn svg_rasterizes_at_output_size() {
     .unwrap();
     let mut t = setup(100, 100);
     t.add("svg", "v", vec![("file", Value::String("logo.svg".into())), ("fit", Value::String("none".into()))], &[]);
-    let px = t.render_at("v", 0, Some(dir.path()), Encoding::LinearPremultiplied);
+    // sRGB in, sRGB out: the red survives the trip through ACEScg.
+    let px = t.render_at("v", 0, Some(dir.path()), Encoding::SrgbStraight);
     let c = px.pixel(50, 50);
     assert!(c[0] > 0.98 && c[1] < 0.01 && c[3] > 0.99, "{c:?}");
     assert!(a(&px, 50, 35) < 0.01, "20 px tall, centered");
@@ -295,7 +296,7 @@ fn video_maps_project_frames_to_source_frames() {
     settings.frame_rate = Rational::new(10, 1);
     t.s.apply(Command::SetSettings { settings }, Actor::User).unwrap();
     t.add("video", "v", vec![("file", Value::String("rb.mov".into())), ("colorspace", Value::String("srgb".into()))], &[]);
-    let at = |t: &mut T, f| t.render_at("v", f, Some(dir.path()), Encoding::LinearPremultiplied).pixel(16, 16);
+    let at = |t: &mut T, f| t.render_at("v", f, Some(dir.path()), Encoding::SrgbStraight).pixel(16, 16);
     let red = |c: [f32; 4]| c[0] > 0.9 && c[2] < 0.05;
     let blue = |c: [f32; 4]| c[2] > 0.9 && c[0] < 0.05;
     // Project at 10 fps: 1:1.
@@ -324,12 +325,66 @@ fn image_sequence_steps_through_files() {
     }
     let mut t = setup(8, 8);
     t.add("image_sequence", "q", vec![("file", Value::String("shot.####.png".into()))], &[]);
-    let at = |t: &mut T, f| t.render_at("q", f, Some(dir.path()), Encoding::LinearPremultiplied).pixel(4, 4);
+    let at = |t: &mut T, f| t.render_at("q", f, Some(dir.path()), Encoding::SrgbStraight).pixel(4, 4);
     assert!(at(&mut t, 0)[0] > 0.99);
     assert!(at(&mut t, 1)[1] > 0.99);
     assert!(at(&mut t, 2)[2] > 0.99);
     let e = t.r.render(&RenderRequest { project: t.s.project(), dir: Some(dir.path()), node: "q", frame: 5, scale: 1.0 }).err().unwrap();
     assert!(format!("{e:#}").contains("shot.0006.png"), "{e:#}");
+}
+
+/// Every named color space decodes on the GPU exactly as the Rust math says
+/// (the WGSL library mirrors `kompy_core::color`), straight into ACEScg.
+#[test]
+fn media_decodes_every_color_space_into_acescg() {
+    use kompy_core::color::ColorSpace;
+    let dir = tempfile::tempdir().unwrap();
+    // Code values covering toes, mid tones and highlights of the log curves.
+    let codes: [[f64; 3]; 4] = [[0.08, 0.2, 0.33], [0.4, 0.5, 0.6], [0.7, 0.62, 0.15], [0.95, 0.85, 0.9]];
+    let q = |v: f64| (v * 65535.0).round() as u16;
+    let mut img = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(4, 1);
+    for (i, c) in codes.iter().enumerate() {
+        img.put_pixel(i as u32, 0, image::Rgba([q(c[0]), q(c[1]), q(c[2]), 65535]));
+    }
+    img.save(dir.path().join("codes.png")).unwrap();
+    let mut t = setup(4, 1);
+    for (name, _, space) in ColorSpace::NAMED {
+        let id = format!("i_{name}");
+        t.add("image", &id, vec![("file", Value::String("codes.png".into())), ("fit", Value::String("none".into())), ("colorspace", Value::String(name.into()))], &[]);
+        let px = t.render_at(&id, 0, Some(dir.path()), Encoding::LinearStraight);
+        for (i, c) in codes.iter().enumerate() {
+            let code = c.map(|v| q(v) as f64 / 65535.0);
+            let want = space.to_working(code);
+            let got = px.pixel(i as u32, 0);
+            for ch in 0..3 {
+                // Relative for super-whites: the f16 working buffer has a 0.06 step near 100.
+                let tol = 4e-3 * want[ch].abs().max(1.0);
+                assert!((got[ch] as f64 - want[ch]).abs() < tol, "{name} code {code:?} channel {ch}: GPU {} vs Rust {}", got[ch], want[ch]);
+            }
+        }
+    }
+}
+
+/// Untagged stills are sRGB; in working space an sRGB red is ACEScg's
+/// image of Rec.709 red, and the sRGB output gives the file's red back.
+#[test]
+fn stills_decode_to_acescg_and_encode_back_to_srgb() {
+    let dir = tempfile::tempdir().unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])).save(dir.path().join("red.png")).unwrap();
+    let mut t = setup(2, 2);
+    t.add("image", "i", vec![("file", Value::String("red.png".into())), ("fit", Value::String("none".into()))], &[]);
+    let lin = t.render_at("i", 0, Some(dir.path()), Encoding::LinearStraight).pixel(0, 0);
+    let want = kompy_core::color::rec709_to_working([1.0, 0.0, 0.0, 1.0]);
+    for ch in 0..3 {
+        assert!((lin[ch] as f64 - want[ch]).abs() < 2e-3, "working {lin:?} vs {want:?}");
+    }
+    let out = t.render_at("i", 0, Some(dir.path()), Encoding::SrgbStraight).pixel(0, 0);
+    assert!(out[0] > 0.995 && out[1] < 0.005 && out[2] < 0.005, "{out:?}");
+    // Video output: Rec.709 primaries with the BT.1886 gamma 2.4.
+    let grey = kompy_core::color::rec709_to_working([0.18, 0.18, 0.18, 1.0]);
+    t.add("solid", "g", vec![("color", Value::Vec4(grey))], &[]);
+    let v = t.render_at("g", 0, None, Encoding::Bt709Straight).pixel(0, 0);
+    assert!((v[0] as f64 - 0.18f64.powf(1.0 / 2.4)).abs() < 2e-3, "{v:?}");
 }
 
 mod text_faces {

@@ -9,13 +9,13 @@ use crate::renderer::Tex;
 /// The encoding of read-back pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
-    /// Linear light, premultiplied (EXR, internal tests).
+    /// The working space (linear ACEScg), premultiplied (EXR, internal tests).
     LinearPremultiplied,
-    /// Linear light, straight alpha.
+    /// The working space (linear ACEScg), straight alpha.
     LinearStraight,
-    /// sRGB-encoded, straight alpha (PNG, JPEG, WebP, GIF, TIFF).
+    /// sRGB primaries and transfer, straight alpha (PNG, JPEG, WebP, GIF, TIFF).
     SrgbStraight,
-    /// BT.709-encoded, straight alpha (video encoders).
+    /// Rec.709 primaries, BT.1886 (gamma 2.4) transfer, straight alpha (video).
     Bt709Straight,
 }
 
@@ -25,7 +25,10 @@ pub struct Readback {
 
 impl Readback {
     pub fn new(gpu: &Gpu) -> Self {
-        let module = gpu.device.create_shader_module(wgpu::include_wgsl!("shaders/output.wgsl"));
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("output transform"),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::color::wgsl_library(), include_str!("shaders/output.wgsl")).into()),
+        });
         let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("output transform"),
             layout: None,

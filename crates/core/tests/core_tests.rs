@@ -514,3 +514,31 @@ fn command_ops_list_matches_the_enum() {
     let listed = e.split("expected one of").nth(1).unwrap_or_default().matches('`').count() / 2;
     assert_eq!(listed, kompy_core::COMMAND_OPS.len(), "COMMAND_OPS covers every variant: {e}");
 }
+
+#[test]
+fn schema_1_colors_migrate_to_acescg_and_nothing_else_moves() {
+    let text = r#"{"schema": 1, "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "duration": 10},
+        "nodes": {"s": {"id": "s", "kind": "solid", "name": "S", "position": [0, 0],
+            "params": {
+                "color": [1.0, 0.0, 0.0, 0.5],
+                "tint": {"keys": [{"id": "k_1", "frame": 0, "value": [0.0, 1.0, 0.0, 1.0], "ease": [0.1, 0.2, 0.3, 0.4], "interp": "bezier"}]},
+                "glow": {"expr": "value", "base": [0.0, 0.0, 1.0, 1.0]},
+                "position": [10.0, 20.0],
+                "size": 4.0
+            },
+            "overrides": {"vertical": {"color": [1.0, 1.0, 1.0, 1.0]}}}},
+        "style": {"palette": [[1.0, 0.0, 0.0, 1.0]]}}"#;
+    let p = kompy_core::file::from_json(text, std::path::Path::new("project.json")).unwrap();
+    assert_eq!(p.schema, kompy_core::model::SCHEMA_VERSION);
+    let n = &p.nodes["s"];
+    let close = |a: [f64; 4], b: [f64; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-4);
+    let red = [0.6130974, 0.0701937, 0.0206156];
+    assert!(close(n.param_at("color", 0.0).unwrap().as_vec4().unwrap(), [red[0], red[1], red[2], 0.5]), "static color, alpha kept");
+    let tint = &n.params["tint"].keys()[0];
+    assert!(close(tint.value.as_vec4().unwrap(), [0.3395231, 0.9163539, 0.1095698, 1.0]), "keyframed color");
+    assert_eq!(tint.ease, [0.1, 0.2, 0.3, 0.4], "eases are not colors");
+    assert!(close(n.params["glow"].value_at(0.0).as_vec4().unwrap(), [0.0473795, 0.0134524, 0.8698147, 1.0]), "color under an expression");
+    assert!(close(n.overrides["vertical"]["color"].value_at(0.0).as_vec4().unwrap(), [1.0, 1.0, 1.0, 1.0]), "white stays white");
+    assert_eq!(n.param_at("position", 0.0).unwrap().as_vec2(), Some([10.0, 20.0]));
+    assert!(close(p.style.palette[0], [red[0], red[1], red[2], 1.0]), "palette rules");
+}

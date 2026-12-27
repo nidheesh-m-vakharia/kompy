@@ -45,8 +45,18 @@ show each layer's window and the playhead in the canvas.
   can carry a JavaScript expression, After Effects style, with deterministic
   `wiggle`, `noise` and `random`. See docs/expressions.md.
 
-**Rendering:** wgpu compute shaders, linear light, premultiplied alpha,
-16-bit float by default (32-bit optional). Only nodes downstream of a change
+**Rendering:** wgpu compute shaders, premultiplied alpha, 16-bit float by
+default (32-bit optional).
+
+**Color:** one fixed working space, scene-linear ACEScg. Nothing to set up:
+each input is converted from the color space its file declares (video tags
+and camera log metadata such as S-Log3, LogC3/4, V-Log, Canon Log 3,
+Log3G10, Apple Log and DaVinci Intermediate; ICC profiles; EXR
+chromaticities), and each output by its format (video Rec.709 gamma 2.4,
+stills and the viewer sRGB, EXR ACEScg). A media node's Color space param
+sets the space explicitly for mis-tagged files, and `check` flags inputs
+whose space had to be assumed. Color params are linear ACEScg; agents can
+pass sRGB hex (`"#ff6600"`). Only nodes downstream of a change
 re-render (content-hash cache, GPU texture pool with a memory budget).
 
 **Editor:** grayscale UI (Radix gray scale, Raycast icons, gpui-ce components):

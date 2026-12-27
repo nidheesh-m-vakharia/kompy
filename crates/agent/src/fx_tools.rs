@@ -46,7 +46,7 @@ pub struct UpdateEffectArg {
 const FORMAT: &str = "Header lines: // @kompy name=\"Name\" category=\"Stylize\" inputs=1 color=display, then one \
 // @param <float|int|bool|color|point|enum> <name> = <default> [min, max | options] \"doc\" per param. \
 GLSL gets ShaderToy uniforms (iResolution, iTime, iTimeDelta, iFrame, iChannel0..3, iChannelResolution) plus uProgress \
-and uFrameRate, fragCoord with the origin at the bottom-left; color=display means straight sRGB in and out.";
+and uFrameRate, fragCoord with the origin at the bottom-left; color=display means straight sRGB in and out (Kompy converts from and to its ACEScg working space); color=linear means linear ACEScg, premultiplied.";
 
 impl KompyServer {
     /// Points the effect registry at this session's project folder.

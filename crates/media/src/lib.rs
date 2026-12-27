@@ -7,4 +7,4 @@ pub mod still;
 pub mod track;
 pub mod video;
 
-pub use still::{Pixels, Transfer};
+pub use still::Pixels;

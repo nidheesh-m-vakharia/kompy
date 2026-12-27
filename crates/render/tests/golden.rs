@@ -11,6 +11,12 @@ use std::path::PathBuf;
 use kompy_core::*;
 use kompy_render::{Encoding, Gpu, Readback, RenderRequest, Renderer};
 
+/// Scene colors are authored as linear Rec.709 (how the goldens were made)
+/// and converted to the working space, as a migrated project would be.
+fn rec709(c: [f64; 4]) -> Value {
+    Value::Vec4(kompy_core::color::rec709_to_working(c))
+}
+
 const W: u32 = 64;
 const H: u32 = 48;
 /// Max per-channel difference (out of 255) before a golden fails.
@@ -33,11 +39,11 @@ fn ctx() -> Ctx {
     // transparency with soft edges. "base": card over bg. "matte": a
     // horizontal black-to-white ramp, half transparent on the right.
     c.add("bg", "gradient", &[
-        ("color_a", Value::Vec4([0.8, 0.1, 0.05, 1.0])),
-        ("color_b", Value::Vec4([0.05, 0.15, 0.7, 1.0])),
+        ("color_a", rec709([0.8, 0.1, 0.05, 1.0])),
+        ("color_b", rec709([0.05, 0.15, 0.7, 1.0])),
         ("end", Value::Vec2([W as f64, H as f64])),
     ], &[]);
-    c.add("fill", "solid", &[("color", Value::Vec4([1.0, 0.75, 0.2, 1.0]))], &[]);
+    c.add("fill", "solid", &[("color", rec709([1.0, 0.75, 0.2, 1.0]))], &[]);
     c.add("card", "crop", &[
         ("left", Value::Number(18.0)),
         ("right", Value::Number(18.0)),
@@ -47,8 +53,8 @@ fn ctx() -> Ctx {
     ], &[("source", "fill")]);
     c.add("base", "merge", &[], &[("background", "bg"), ("foreground", "card")]);
     c.add("matte", "gradient", &[
-        ("color_a", Value::Vec4([0.0, 0.0, 0.0, 1.0])),
-        ("color_b", Value::Vec4([1.0, 1.0, 1.0, 0.5])),
+        ("color_a", rec709([0.0, 0.0, 0.0, 1.0])),
+        ("color_b", rec709([1.0, 1.0, 1.0, 0.5])),
         ("end", Value::Vec2([W as f64, 0.0])),
     ], &[]);
     c
@@ -90,7 +96,7 @@ fn cases() -> Vec<(&'static str, &'static str, Vec<(&'static str, Value)>, Vec<(
     let n = Value::Number;
     let s = |x: &str| Value::String(x.into());
     let p = |x: f64, y: f64| Value::Vec2([x, y]);
-    let c = |r: f64, g: f64, b: f64, a: f64| Value::Vec4([r, g, b, a]);
+    let c = |r: f64, g: f64, b: f64, a: f64| rec709([r, g, b, a]);
     let src = vec![("source", "base")];
     vec![
         ("blur", "blur", vec![("radius", n(6.0))], src.clone()),
@@ -192,7 +198,7 @@ fn close(a: [f32; 4], b: [f32; 4], tol: f32) -> bool {
 #[test]
 fn mix_blends_between_input_and_effect() {
     let mut c = ctx();
-    c.add("grey", "solid", &[("color", Value::Vec4([0.2, 0.2, 0.2, 1.0]))], &[]);
+    c.add("grey", "solid", &[("color", rec709([0.2, 0.2, 0.2, 1.0]))], &[]);
     // +1 stop doubles linear values.
     c.add("full", "exposure", &[("exposure", Value::Number(1.0))], &[("source", "grey")]);
     c.add("none", "exposure", &[("exposure", Value::Number(1.0)), ("mix", Value::Number(0.0))], &[("source", "grey")]);
@@ -206,7 +212,7 @@ fn mix_blends_between_input_and_effect() {
 #[test]
 fn mask_limits_effect_to_mask_alpha() {
     let mut c = ctx();
-    c.add("grey", "solid", &[("color", Value::Vec4([0.2, 0.2, 0.2, 1.0]))], &[]);
+    c.add("grey", "solid", &[("color", rec709([0.2, 0.2, 0.2, 1.0]))], &[]);
     // Mask: opaque inside the card rectangle, transparent outside.
     c.add("masked", "exposure", &[("exposure", Value::Number(1.0))], &[("source", "grey"), ("mask", "card")]);
     c.add("masked_half", "exposure", &[("exposure", Value::Number(1.0)), ("mix", Value::Number(0.5))], &[("source", "grey"), ("mask", "card")]);
@@ -216,7 +222,7 @@ fn mask_limits_effect_to_mask_alpha() {
     let px = c.pixels("masked_half", 0, Encoding::LinearPremultiplied);
     assert!(close(px.pixel(32, 24), [0.3, 0.3, 0.3, 1.0], 2e-3), "mix * mask: {:?}", px.pixel(32, 24));
     // Generators mix against transparency.
-    c.add("g", "gradient", &[("mix", Value::Number(0.5)), ("color_a", Value::Vec4([1.0, 1.0, 1.0, 1.0]))], &[]);
+    c.add("g", "gradient", &[("mix", Value::Number(0.5)), ("color_a", rec709([1.0, 1.0, 1.0, 1.0]))], &[]);
     let px = c.pixels("g", 0, Encoding::LinearPremultiplied).pixel(0, 0);
     assert!(close(px, [0.5, 0.5, 0.5, 0.5], 2e-2), "{px:?}");
 }

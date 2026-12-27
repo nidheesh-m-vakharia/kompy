@@ -8,8 +8,8 @@ use crate::value::{Rational, Value};
 pub type NodeId = String;
 
 /// Current project.json schema version. Bump it together with a migration in
-/// `file::migrate`.
-pub const SCHEMA_VERSION: u32 = 1;
+/// `file::migrate`. 2: colors are linear ACEScg (were linear Rec.709).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Generates a new random id with a type prefix, e.g. `n_k3v9q2xa`.
 pub fn new_id(prefix: &str) -> String {

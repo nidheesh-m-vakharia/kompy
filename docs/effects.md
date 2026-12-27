@@ -47,7 +47,7 @@ The file starts with comment lines. Only the `@kompy` line is required.
 | `name` | Label shown in the app (default: the file stem) |
 | `category` | Library grouping (default `Effects`) |
 | `inputs` | Image inputs, 0 to 4, bound to `iChannel0`... in order |
-| `color` | `display` (default): straight-alpha sRGB in and out, like a web canvas. `linear`: Kompy's linear light, premultiplied alpha |
+| `color` | `display` (default): straight-alpha sRGB in and out, like a web canvas; Kompy converts inputs, color params and the result between sRGB and its ACEScg working space. `linear`: Kompy's working space as is (linear ACEScg, premultiplied alpha) |
 
 `@param <type> <name> = <default> [range or options] "doc"`:
 
@@ -56,7 +56,7 @@ The file starts with comment lines. Only the `@kompy` line is required.
 | `float` | a number | `[min, max]`, optional | `float` |
 | `int` | a whole number | `[min, max]`, optional | `int` |
 | `bool` | `true` / `false` | | `bool` |
-| `color` | `[r, g, b, a]` (linear, as in the inspector) | | `vec4`, converted to the shader's color space |
+| `color` | `[r, g, b, a]` (linear ACEScg, as stored) | | `vec4`, converted to the shader's color space |
 | `point` | `[x, y]` pixels from the frame centre, y down | | `vec2` in fragCoord pixels (origin bottom-left, y up) |
 | `enum` | one of the options | `[a, b, c]`, required | `int`, plus constants `<name>_<option>` |
 

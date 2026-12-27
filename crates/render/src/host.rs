@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
+use kompy_core::color::{ColorSpace, Detected};
 use kompy_core::{Node, Value};
 use kompy_media::video::VideoDecoder;
 
@@ -38,7 +39,7 @@ pub(super) struct HostCaches {
     svg_cache: VecDeque<(u64, Arc<Tex>)>,
     videos: BTreeMap<PathBuf, VideoDecoder>,
     video_frames: VecDeque<(u64, Arc<Tex>)>,
-    sequence: VecDeque<(PathBuf, Option<SystemTime>, Arc<Tex>, bool)>,
+    sequence: VecDeque<(PathBuf, Option<SystemTime>, Arc<Tex>, Detected)>,
     /// Character sheets by file: one shared, locked source per character.
     sheets: BTreeMap<PathBuf, (Option<SystemTime>, Arc<String>)>,
     character_cache: VecDeque<(u64, Arc<Tex>)>,
@@ -183,14 +184,10 @@ impl Renderer {
                 anyhow::bail!("{}: timeline kinds are evaluated by the renderer, not as image sources", what())
             }
             Source::Image => {
-                let (path, tex, linear) = self.load_image_tex(dir, node, values)?;
+                let (path, tex, detected) = self.load_image_tex(dir, node, values)?;
                 let modified = self.media[&path].modified;
-                Ok(Host {
-                    tex: Some(tex),
-                    extra: vec![("media_is_linear", Extra::Num(linear as i32 as f64))],
-                    sig: hash_of(|h| (path, modified, linear).hash(h)),
-                    ..Default::default()
-                })
+                let color = resolve_color(values, detected);
+                Ok(Host { tex: Some(tex), extra: color_extra(color), sig: hash_of(|h| (path, modified, color).hash(h)), ..Default::default() })
             }
             Source::Text => {
                 let text = param_str(values, "text").to_string();
@@ -300,25 +297,20 @@ impl Renderer {
                     bail!("{}: sequence frame {n} not found at {}", what(), path.display());
                 };
                 let hit = self.host.sequence.iter().find(|(p, m, _, _)| *p == path && *m == Some(modified)).map(|e| (e.2.clone(), e.3));
-                let (tex, linear) = match hit {
+                let (tex, detected) = match hit {
                     Some(x) => x,
                     None => {
-                        let (px, transfer) = kompy_media::still::read_image(&path).with_context(what)?;
+                        let (px, detected) = kompy_media::still::read_image(&path).with_context(what)?;
                         let tex = Arc::new(self.upload(&px));
-                        let linear = transfer == kompy_media::Transfer::Linear;
-                        self.host.sequence.push_back((path.clone(), Some(modified), tex.clone(), linear));
+                        self.host.sequence.push_back((path.clone(), Some(modified), tex.clone(), detected));
                         while self.host.sequence.len() > 12 {
                             self.host.sequence.pop_front();
                         }
-                        (tex, linear)
+                        (tex, detected)
                     }
                 };
-                Ok(Host {
-                    tex: Some(tex),
-                    extra: vec![("media_is_linear", Extra::Num(linear as i32 as f64))],
-                    sig: hash_of(|h| (path, modified, linear).hash(h)),
-                    ..Default::default()
-                })
+                let color = resolve_color(values, detected);
+                Ok(Host { tex: Some(tex), extra: color_extra(color), sig: hash_of(|h| (path, modified, color).hash(h)), ..Default::default() })
             }
         }
     }
@@ -340,16 +332,7 @@ impl Renderer {
         let t = local as f64 / project_fps;
         let src = (t * dec.info.fps_f64() + 1e-6).floor() as u64;
         let src = src.min(dec.info.frames.saturating_sub(1));
-        let transfer = match param_str(values, "colorspace") {
-            "srgb" => 0,
-            "linear" => 2,
-            "bt709" => 1,
-            _ => match dec.info.transfer.as_deref() {
-                Some("linear") => 2,
-                Some("iec61966-2-1") => 0,
-                _ => 1,
-            },
-        };
+        let color = resolve_color(values, dec.info.color());
         let key = hash_of(|h| (&path, modified, src).hash(h));
         let tex = match cache_get(&self.host.video_frames, key) {
             Some(t) => t,
@@ -360,10 +343,10 @@ impl Renderer {
                 tex
             }
         };
-        Ok(Host { tex: Some(tex), extra: vec![("media_transfer", Extra::Num(transfer as f64))], sig: hash_of(|h| (key, transfer).hash(h)), ..Default::default() })
+        Ok(Host { tex: Some(tex), extra: color_extra(color), sig: hash_of(|h| (key, color).hash(h)), ..Default::default() })
     }
 
-    fn load_image_tex(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>) -> Result<(PathBuf, Arc<Tex>, bool)> {
+    fn load_image_tex(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>) -> Result<(PathBuf, Arc<Tex>, Detected)> {
         let file = param_str(values, "file");
         if file.is_empty() {
             bail!("image node {} ({}) has no file set", node.id, node.name);
@@ -372,15 +355,22 @@ impl Renderer {
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let fresh = self.media.get(&path).is_some_and(|m| m.modified == modified);
         if !fresh {
-            let (pixels, transfer) = kompy_media::still::read_image(&path)
+            let (pixels, color) = kompy_media::still::read_image(&path)
                 .with_context(|| format!("image node {} ({})", node.id, node.name))?;
             let tex = self.upload(&pixels);
-            self.media.insert(
-                path.clone(),
-                MediaEntry { modified, tex: Arc::new(tex), linear: transfer == kompy_media::Transfer::Linear },
-            );
+            self.media.insert(path.clone(), MediaEntry { modified, tex: Arc::new(tex), color });
         }
         let m = &self.media[&path];
-        Ok((path.clone(), m.tex.clone(), m.linear))
+        Ok((path.clone(), m.tex.clone(), m.color))
     }
+}
+
+/// The color space a media node decodes from: its `colorspace` param when
+/// set explicitly, else what the file says (`auto`).
+fn resolve_color(values: &BTreeMap<String, Value>, detected: Detected) -> ColorSpace {
+    ColorSpace::named(param_str(values, "colorspace")).unwrap_or(detected.space)
+}
+
+fn color_extra(c: ColorSpace) -> Vec<(&'static str, Extra)> {
+    vec![("media_transfer", Extra::Num(c.transfer as u8 as f64)), ("media_gamut", Extra::Num(c.gamut as u8 as f64))]
 }

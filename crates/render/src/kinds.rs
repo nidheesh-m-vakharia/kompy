@@ -3,7 +3,8 @@
 //! A shader only writes its entry points. The host prepends a header that
 //! declares `P` (the params uniform, one field per numeric param in manifest
 //! order), `out_tex`, `samp`, one `in_<name>` texture per pass input, and a
-//! few helpers (`in_bounds`, `uv_of`, `store`, `premul`).
+//! few helpers (`in_bounds`, `uv_of`, `store`, `premul`), plus the color
+//! helpers from `crate::color` (`to_work`, `srgb_to_work`, `luma`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -85,15 +86,14 @@ pub const MIX_PARAM: &str = "mix";
 /// Extra uniform fields the host fills for a `source` kind.
 fn source_fields(source: Option<Source>) -> &'static [(&'static str, FieldTy)] {
     match source {
-        Some(Source::Image | Source::Sequence) => &[("media_is_linear", FieldTy::I32)],
+        // The file's color space (`kompy_core::color` transfer and gamut ids).
+        Some(Source::Image | Source::Sequence | Source::Video) => &[("media_transfer", FieldTy::I32), ("media_gamut", FieldTy::I32)],
         // Texture pixel that lands on `position` (text alignment anchor).
         Some(Source::Text) => &[("anchor", FieldTy::Vec2)],
         Some(Source::Svg) => &[],
         Some(Source::Shape) => &[("seg_count", FieldTy::I32)],
         Some(Source::Mask) => &[("chain", FieldTy::I32)],
         Some(Source::BezierMask) => &[("seg_count", FieldTy::I32), ("chain", FieldTy::I32)],
-        // 0 = sRGB, 1 = BT.709, 2 = linear (resolved from the colorspace param).
-        Some(Source::Video) => &[("media_transfer", FieldTy::I32)],
         Some(Source::Mesh3d | Source::Light3d | Source::Render3d) => &[],
         Some(Source::Character | Source::Strip | Source::Stack) => &[],
         None => &[],
@@ -304,6 +304,7 @@ impl Kind {
         if self.uses_segments() {
             writeln!(s, "@group(0) @binding({}) var<storage, read> SEG: array<vec4<f32>>;", 3 + slots.len()).unwrap();
         }
+        s.push_str(crate::color::wgsl_library());
         s.push_str(HELPERS);
         s.push_str(&self.shader);
         s
@@ -371,7 +372,6 @@ fn uv_of(id: vec3<u32>) -> vec2<f32> { return (vec2<f32>(id.xy) + 0.5) / P.size;
 fn store(id: vec3<u32>, c: vec4<f32>) { textureStore(out_tex, vec2<i32>(id.xy), c); }
 fn premul(c: vec4<f32>) -> vec4<f32> { return vec4<f32>(c.rgb * c.a, c.a); }
 fn unpremul(c: vec4<f32>) -> vec4<f32> { return select(vec4<f32>(c.rgb / c.a, c.a), vec4<f32>(0.0), c.a <= 0.0); }
-fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
 // Pixel center in project pixels (independent of preview scale).
 fn proj_px(id: vec3<u32>) -> vec2<f32> { return (vec2<f32>(id.xy) + 0.5) / P.scale; }
 // Separable gaussian along `dir` ((1,0) or (0,1)), sigma in output pixels.

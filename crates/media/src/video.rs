@@ -46,9 +46,19 @@ pub struct VideoInfo {
     pub has_audio: bool,
     /// Color transfer tag, if the file has one (e.g. "bt709", "smpte2084").
     pub transfer: Option<String>,
+    /// Color primaries tag (e.g. "bt709", "bt2020").
+    pub primaries: Option<String>,
+    /// Container and stream metadata values, lowercased: where cameras name
+    /// their log format (e.g. "s-log3-cine").
+    pub color_tags: Vec<String>,
 }
 
 impl VideoInfo {
+    /// The stream's color space, from its tags.
+    pub fn color(&self) -> kompy_core::color::Detected {
+        kompy_core::color::ColorSpace::detect_video(self.primaries.as_deref(), self.transfer.as_deref(), &self.color_tags)
+    }
+
     pub fn fps_f64(&self) -> f64 {
         self.fps.0 as f64 / self.fps.1.max(1) as f64
     }
@@ -111,6 +121,12 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         rotation,
         has_audio,
         transfer: video["color_transfer"].as_str().map(String::from),
+        primaries: video["color_primaries"].as_str().map(String::from),
+        color_tags: [&video["tags"], &json["format"]["tags"]]
+            .iter()
+            .filter_map(|t| t.as_object())
+            .flat_map(|o| o.values().filter_map(|v| v.as_str().map(str::to_lowercase)))
+            .collect(),
     })
 }
 

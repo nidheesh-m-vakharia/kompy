@@ -90,7 +90,7 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
                             "style_color",
                             Severity::Warning,
                             format!("{}.{} is {:.3?}, not in the style palette (nearest is {nearest:.3} away)", n.name, ps.name, [c[0], c[1], c[2]]),
-                            "use a palette color (linear RGBA in project.style.palette)".into(),
+                            "use a palette color (linear ACEScg RGBA in project.style.palette)".into(),
                         ));
                     }
                 }
