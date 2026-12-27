@@ -134,3 +134,32 @@ fn errors_say_where_and_runaway_scripts_stop() {
     assert!(e.check_syntax("value * 2").is_ok());
     assert_eq!(e.check_syntax("let a = ;").unwrap_err().0, Some(1));
 }
+
+#[test]
+fn motion_helpers_fade_pop_slide_and_bob() {
+    // Layer visible 1 s to 3 s (frames 30..90) at 30 fps.
+    let p = project(
+        r#"{"a": {"id": "a", "kind": "merge", "name": "Over", "position": [0, 0], "time": {"start": 30, "end": 90},
+               "params": {"opacity": {"expr": "fade(0.5, 0.25)", "base": 1}}},
+            "b": {"id": "b", "kind": "merge", "name": "Over2", "position": [0, 0],
+               "params": {"opacity": {"expr": "fade(1, 1, 3, 0)", "base": 0.8}}},
+            "t": {"id": "t", "kind": "transform", "name": "T", "position": [0, 0], "time": {"start": 30, "end": 90},
+               "params": {"scale_xy": {"expr": "popIn()", "base": [1, 1]},
+                          "translate": {"expr": "slideIn([0, 40])", "base": [10, 0]},
+                          "rotate": {"expr": "bob(1, 8)", "base": 0}}}}"#,
+    );
+    let e = ScriptEngine::new().unwrap();
+    let at = |node: &str, param: &str, frame: f64| e.resolve(&p, node, param, frame).unwrap();
+    assert_eq!(num(at("a", "opacity", 30.0)), 0.0, "fade starts at the in point");
+    assert!((num(at("a", "opacity", 37.5)) - 0.5).abs() < 1e-9, "halfway through a 0.5 s fade-in");
+    assert_eq!(num(at("a", "opacity", 60.0)), 1.0);
+    assert!((num(at("a", "opacity", 86.25)) - 0.5).abs() < 1e-9, "halfway through a 0.25 s fade-out");
+    assert!((num(at("b", "opacity", 45.0)) - 0.4).abs() < 1e-9, "explicit times scale the base value");
+    assert_eq!(num(at("b", "opacity", 100.0)), 0.8, "an out duration of 0 skips the fade-out");
+    assert_eq!(at("t", "scale_xy", 30.0), Value::Vec2([0.0, 0.0]), "popIn starts at 0");
+    let Value::Vec2(s) = at("t", "scale_xy", 36.0) else { panic!() };
+    assert!(s[0] > 1.0, "springs past 1: {s:?}");
+    assert_eq!(at("t", "translate", 30.0), Value::Vec2([10.0, 40.0]), "slideIn starts at the offset");
+    assert_eq!(at("t", "translate", 60.0), Value::Vec2([10.0, 0.0]), "and settles on value");
+    assert!((num(at("t", "rotate", 7.5)) - 8.0).abs() < 1e-9, "bob peaks a quarter period in");
+}

@@ -104,7 +104,7 @@ fn err(node: &Node, param: &str, message: impl Into<String>) -> ScriptError {
 /// expression is returned directly; statements go through `eval` so the last
 /// statement's value is the result (like After Effects).
 fn wrap(expr: &str, as_statements: bool) -> String {
-    let head = "(function (__c) { const time = __c.time, frame = __c.frame, fps = __c.fps, duration = __c.duration, value = __c.value, self = __c.self, markers = __c.markers; const { wiggle, valueAtTime, param, loopCycle, loopPingPong } = __bind(__c);";
+    let head = "(function (__c) { const time = __c.time, frame = __c.frame, fps = __c.fps, duration = __c.duration, value = __c.value, self = __c.self, markers = __c.markers; const { wiggle, valueAtTime, param, loopCycle, loopPingPong, fade, popIn, slideIn, bob } = __bind(__c);";
     if as_statements {
         format!("{head}\nreturn eval(__c.src);\n}})")
     } else {

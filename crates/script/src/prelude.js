@@ -133,5 +133,38 @@ function __bind(c) {
       if (!(c.k1 > c.k0) || time <= c.k1) return c.value;
       return __vat(c.id, c.param, c.k0 + pingpong(time - c.k0, c.k1 - c.k0));
     },
+    // value faded in and out. fade(inDur = 0.3, outDur = inDur) ramps at
+    // the layer's own in and out points; fade(inStart, inDur, outEnd,
+    // outDur) uses explicit times (seconds). A duration of 0 skips that ramp.
+    fade: (...a) => {
+      let inStart = c.self.inPoint, inDur = 0.3, outEnd = c.self.outPoint, outDur;
+      if (a.length >= 4) [inStart, inDur, outEnd, outDur] = a;
+      else {
+        if (a.length >= 1) inDur = a[0];
+        outDur = a.length >= 2 ? a[1] : inDur;
+      }
+      const up = inDur > 0 ? Math.min(Math.max((time - inStart) / inDur, 0), 1) : 1;
+      const down = outDur > 0 ? Math.min(Math.max((outEnd - time) / outDur, 0), 1) : 1;
+      return __map2(c.value, 0, (v) => v * up * down);
+    },
+    // value scaled by a spring from 0 that starts at `at` (default: the
+    // layer's in point): for scale params (a number or [x, y]).
+    popIn: (at, freq, decay) => {
+      const s = spring(time - (at === undefined ? c.self.inPoint : at), freq === undefined ? 2.4 : freq, decay === undefined ? 6 : decay);
+      return __map2(c.value, 0, (v) => v * s);
+    },
+    // value plus an offset `from` that eases out to nothing over `dur`
+    // seconds from `at` (default: the layer's in point).
+    slideIn: (from, at, dur) => {
+      const t0 = at === undefined ? c.self.inPoint : at;
+      const k = 1 - easeOut(time, t0, t0 + (dur === undefined ? 0.7 : dur), 0, 1);
+      return __map2(c.value, from, (v, f) => v + f * k);
+    },
+    // value bobbing on a sine: `freq` times a second, `amp` pixels (on y
+    // for a point; the value itself for a number).
+    bob: (freq, amp) => {
+      const d = Math.sin(2 * Math.PI * (freq === undefined ? 1 : freq) * time) * (amp === undefined ? 8 : amp);
+      return Array.isArray(c.value) ? c.value.map((v, i) => (i === 1 ? v + d : v)) : c.value + d;
+    },
   };
 }

@@ -67,6 +67,11 @@ value * (1 + s * 0.1)
 | `loopCycle()` | repeat the keyframes forever after the last one |
 | `loopPingPong()` | play the keyframes forward, then backward, forever |
 | `param(node, name, t = time)` | another layer's parameter (its expression runs too); `node` is a name or id |
+| `fade(inDur = 0.3, outDur = inDur)` | `value` faded in at the layer's in point and out at its out point (seconds; 0 skips a ramp) |
+| `fade(inStart, inDur, outEnd, outDur)` | the same with explicit times |
+| `popIn(at = self.inPoint, freq = 2.4, decay = 6)` | `value` scaled by a spring from 0 (scale params) |
+| `slideIn(from, at = self.inPoint, dur = 0.7)` | `value` plus an offset `from` that eases out to nothing |
+| `bob(freq = 1, amp = 8)` | `value` bobbing on a sine (on y for a point) |
 
 `param` lookups that come back to the same parameter are reported as a
 cycle, for example `A.radius -> B.radius -> A.radius`. Each evaluation has a
@@ -106,6 +111,19 @@ Loop a rotation that is keyframed over the first two seconds:
 
 ```
 loopCycle()
+```
+
+Fade a layer in and out over its own range (0.3 s each end):
+
+```
+fade()
+```
+
+Pop a title in on a spring when it starts, and slide it up 40 px:
+
+```
+popIn()          // on scale_xy
+slideIn([0, 40]) // on translate
 ```
 
 Fade in over a layer's first half second:
