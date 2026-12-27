@@ -185,12 +185,18 @@ fn yes() -> bool {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct BatchArg {
-    /// Commands, each an object with "op": add_node | delete_node | connect |
-    /// disconnect | set_param | set_keyframe | delete_keyframe | move_node |
-    /// rename_node | set_time_range | set_bypass | set_settings | batch.
-    /// Fields match the single tools; e.g. {"op": "set_param", "node": "Blur",
-    /// "param": "radius", "value": 20}, {"op": "add_node", "kind": "blur",
-    /// "id": "b1", "inputs": {"source": "Plate"}}.
+    /// Commands, each an object with "op" (add_node, delete_node, connect,
+    /// disconnect, set_param, set_expression, clear_expression, set_keyframe,
+    /// delete_keyframe, move_keyframes, move_node, rename_node, set_time_range,
+    /// set_bypass, set_settings, set_marker, delete_marker, rename_marker,
+    /// attach_keyframe, set_override, clear_override, add_comment, batch, ...)
+    /// and that op's fields; unknown fields are rejected. E.g. {"op":
+    /// "set_param", "node": "Blur", "param": "radius", "value": 20},
+    /// {"op": "add_node", "kind": "blur", "id": "b1", "inputs": {"source":
+    /// "Plate"}}, {"op": "set_time_range", "node": "Title", "start": 0, "end":
+    /// 78} (or "time": {"start", "end", "offset"}; neither clears it),
+    /// {"op": "set_settings", "settings": {"duration": 450}} (fields left out
+    /// keep their values).
     pub commands: Vec<Json>,
 }
 
@@ -698,17 +704,12 @@ impl KompyServer {
 
     #[tool(description = "Apply several commands atomically as ONE undo step: if any command fails, none are applied and the error names the failing command.")]
     async fn apply_batch(&self, Parameters(a): Parameters<BatchArg>, peer: Peer<RoleServer>) -> ToolResult {
+        let project = self.session.lock().project().clone();
         let mut commands = Vec::new();
         for (i, c) in a.commands.into_iter().enumerate() {
-            match serde_json::from_value::<Command>(c.clone()) {
+            match batch_command(c.clone(), &project) {
                 Ok(cmd) => commands.push(cmd),
-                Err(e) => {
-                    return fail(format!(
-                        "batch command {i} ({c}) is not a valid command: {e}. Each needs \"op\" (add_node, delete_node, connect, \
-                         disconnect, set_param, set_keyframe, delete_keyframe, move_node, rename_node, set_time_range, set_bypass, \
-                         set_settings, set_marker, attach_keyframe, add_comment, resolve_comment) and that op's fields."
-                    ));
-                }
+                Err(e) => return fail(format!("batch command {i} ({c}) is not a valid command: {e}")),
             }
         }
         self.apply(Command::Batch { commands }, &peer)
@@ -1032,5 +1033,70 @@ impl ServerHandler for KompyServer {
              Graphs flow downward; the viewer node shows its input. Your edits appear live in the person's editor, \
              marked as yours, and they can undo them.",
         )
+    }
+}
+
+/// One `apply_batch` entry as a core command. Accepts the single tools'
+/// shapes where they differ from core (`set_time_range` with start/end/offset,
+/// partial `set_settings`), and rejects fields the op does not have, so a
+/// mistyped command fails instead of silently doing something else.
+pub(crate) fn batch_command(mut c: Json, project: &kompy_core::Project) -> Result<Command, String> {
+    let obj = c.as_object_mut().ok_or("each command must be a JSON object with an \"op\"")?;
+    let op = obj.get("op").and_then(Json::as_str).ok_or_else(|| format!("missing \"op\"; ops: {}", kompy_core::COMMAND_OPS.join(", ")))?.to_string();
+    if !kompy_core::COMMAND_OPS.contains(&op.as_str()) {
+        return Err(format!("unknown op {op:?}; ops: {}", kompy_core::COMMAND_OPS.join(", ")));
+    }
+    match op.as_str() {
+        "set_time_range" if !obj.contains_key("time") => {
+            let num = |o: &serde_json::Map<String, Json>, k: &str| o.get(k).and_then(Json::as_i64);
+            let (start, end, offset) = (num(obj, "start"), num(obj, "end"), num(obj, "offset"));
+            for k in ["start", "end", "offset"] {
+                obj.remove(k);
+            }
+            let time = match (start, end) {
+                (None, None) => Json::Null,
+                _ => json!({"start": start.unwrap_or(0), "end": end.unwrap_or(project.settings.duration as i64), "offset": offset.unwrap_or(0)}),
+            };
+            obj.insert("time".into(), time);
+        }
+        "set_settings" => {
+            let mut base = serde_json::to_value(&project.settings).map_err(|e| e.to_string())?;
+            if let Some(patch) = obj.get("settings") {
+                merge_json(&mut base, patch);
+            }
+            obj.insert("settings".into(), base);
+        }
+        "batch" => {
+            let inner = obj.get("commands").and_then(Json::as_array).cloned().unwrap_or_default();
+            let commands = inner.into_iter().map(|c| batch_command(c, project)).collect::<Result<Vec<_>, _>>()?;
+            return Ok(Command::Batch { commands });
+        }
+        _ => {}
+    }
+    let given: Vec<String> = obj.keys().filter(|k| *k != "op").cloned().collect();
+    let cmd: Command = serde_json::from_value(c).map_err(|e| format!("{e} (op {op:?}; given: {})", given.join(", ")))?;
+    let known = serde_json::to_value(&cmd).map_err(|e| e.to_string())?;
+    let known: Vec<String> = known.as_object().map(|o| o.keys().filter(|k| *k != "op").cloned().collect()).unwrap_or_default();
+    let unknown: Vec<&String> = given.iter().filter(|k| !known.contains(k)).collect();
+    if !unknown.is_empty() {
+        return Err(format!("op {op:?} has no field {}; its fields: {}", unknown.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>().join(", "), known.join(", ")));
+    }
+    Ok(cmd)
+}
+
+/// Overlays `patch` on `base`: objects merge key by key, anything else replaces.
+fn merge_json(base: &mut Json, patch: &Json) {
+    match (base, patch) {
+        (Json::Object(b), Json::Object(p)) => {
+            for (k, v) in p {
+                match b.get_mut(k) {
+                    Some(slot) => merge_json(slot, v),
+                    None => {
+                        b.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (b, p) => *b = p.clone(),
     }
 }

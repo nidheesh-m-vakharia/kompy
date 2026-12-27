@@ -502,3 +502,15 @@ fn stack_clocks_follow_the_strips_that_hold_them() {
     assert_eq!(p.stack_frame("inner", 22), None, "outer at 2: inner strip not showing yet");
     assert_eq!((p.stack_offset("main"), p.stack_offset("outer"), p.stack_offset("inner")), (0, 20, 25));
 }
+
+#[test]
+fn command_ops_list_matches_the_enum() {
+    for op in kompy_core::COMMAND_OPS {
+        let e = serde_json::from_value::<Command>(serde_json::json!({"op": op})).err();
+        let msg = e.map(|e| e.to_string()).unwrap_or_default();
+        assert!(!msg.contains("unknown variant"), "{op} is not a Command op: {msg}");
+    }
+    let e = serde_json::from_value::<Command>(serde_json::json!({"op": "nope"})).unwrap_err().to_string();
+    let listed = e.split("expected one of").nth(1).unwrap_or_default().matches('`').count() / 2;
+    assert_eq!(listed, kompy_core::COMMAND_OPS.len(), "COMMAND_OPS covers every variant: {e}");
+}

@@ -10,6 +10,15 @@ use crate::model::{Link, Node, NodeId, Project, Settings, TimeRange, new_id};
 use crate::spec::{Catalog, ParamType};
 use crate::value::Value;
 
+/// Every `op` name a serialized command can have (tested against the enum).
+pub const COMMAND_OPS: &[&str] = &[
+    "add_node", "delete_node", "connect", "disconnect", "set_param", "set_expression", "clear_expression", "set_keyframe",
+    "delete_keyframe", "move_keyframes", "move_node", "rename_node", "set_time_range", "set_bypass", "set_settings", "set_marker",
+    "delete_marker", "add_layout", "remove_layout", "rename_layout", "set_active_layout", "set_override", "clear_override",
+    "add_audio", "set_audio", "move_audio", "remove_audio", "rename_marker", "set_style", "attach_keyframe", "set_lock",
+    "add_comment", "reply_comment", "resolve_comment", "delete_comment", "replace_project", "batch",
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {

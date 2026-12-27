@@ -269,7 +269,7 @@ async fn batch_is_atomic_and_one_undo_step() {
     assert!(!is_err(&r));
     assert!(h.session.lock().project().nodes.is_empty());
     let r = call(&h, "apply_batch", json!({"commands": [{"kind": "solid"}]})).await;
-    assert!(is_err(&r) && text(&r).contains("needs \"op\""), "{}", text(&r));
+    assert!(is_err(&r) && text(&r).contains("missing \"op\""), "{}", text(&r));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -502,4 +502,39 @@ async fn stacks_take_layers_and_nest_through_strips() {
     let r = call(&h, "render_frame", json!({"node": "main", "frame": 5})).await;
     assert!(!is_err(&r) && r.content.iter().any(|c| c.as_image().is_some()), "{}", text(&r));
     assert_eq!(h.session.lock().project().nodes["bg_strip"].time, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_takes_single_tool_shapes_partial_settings_and_rejects_unknown_fields() {
+    let h = start().await;
+    let height = h.session.lock().project().settings.height;
+    let r = call(&h, "apply_batch", json!({"commands": [
+        {"op": "set_settings", "settings": {"duration": 450, "width": 1000}},
+        {"op": "add_node", "kind": "solid", "id": "s"},
+        {"op": "set_time_range", "node": "s", "start": 10, "end": 78},
+    ]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    {
+        let s = h.session.lock();
+        let p = s.project();
+        assert_eq!((p.settings.duration, p.settings.width, p.settings.height), (450, 1000, height), "left-out settings keep their values");
+        assert_eq!(p.nodes["s"].time, Some(kompy_core::TimeRange { start: 10, end: 78, offset: 0 }));
+    }
+    // The core shape still works, and neither shape clears.
+    let r = call(&h, "apply_batch", json!({"commands": [{"op": "set_time_range", "node": "s", "time": {"start": 1, "end": 2, "offset": 0}}]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "apply_batch", json!({"commands": [{"op": "set_time_range", "node": "s"}]})).await;
+    assert!(!is_err(&r) && h.session.lock().project().nodes["s"].time.is_none(), "{}", text(&r));
+    // A mistyped field fails loudly and nothing is applied.
+    let r = call(&h, "apply_batch", json!({"commands": [
+        {"op": "rename_node", "node": "s", "name": "Paper"},
+        {"op": "move_node", "node": "s", "positon": [1, 2]},
+    ]})).await;
+    assert!(is_err(&r) && text(&r).contains("missing field `position`") && text(&r).contains("given: node, positon"), "{}", text(&r));
+    // An extra field next to complete ones is named too.
+    let r = call(&h, "apply_batch", json!({"commands": [{"op": "move_node", "node": "s", "position": [1, 2], "snap": true}]})).await;
+    assert!(is_err(&r) && text(&r).contains("no field \"snap\"") && text(&r).contains("its fields: node, position"), "{}", text(&r));
+    assert_eq!(h.session.lock().project().nodes["s"].name, "Solid");
+    let r = call(&h, "apply_batch", json!({"commands": [{"op": "frobnicate"}]})).await;
+    assert!(is_err(&r) && text(&r).contains("unknown op"), "{}", text(&r));
 }

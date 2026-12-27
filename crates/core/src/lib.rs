@@ -14,7 +14,7 @@ pub mod versions;
 
 pub use anim::{Interp, Keyframe, Param};
 pub use audio::{AudioClip, AudioPatch, AudioRole};
-pub use command::{Command, CommandError};
+pub use command::{COMMAND_OPS, Command, CommandError};
 pub use model::{Comment, Layout, Link, Marker, MotionBlur, Node, NodeId, Precision, Project, Reply, Settings, StyleRules, Tempo, TimeRange, new_id};
 pub use session::{Actor, Event, EventKind, Session, SharedSession};
 pub use spec::{Catalog, NodeKindSpec, ParamSpec, ParamType, PortSpec, PortType};
