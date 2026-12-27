@@ -319,6 +319,7 @@ fn editable(n: &Node) -> Editable {
         "bezier_mask" => Editable::Path("path"),
         "shape" if shape_kind.as_deref() == Some("path") => Editable::Path("path"),
         "shape" | "rect_mask" | "ellipse_mask" => Editable::Box { rotation: Some("rotation") },
+        "tracker" => Editable::Points(tracker_points(n).into_iter().map(|p| (p, false)).collect()),
         _ => {
             let topleft = n.kind == "gradient";
             let mut v: Vec<(String, bool)> = n
@@ -860,7 +861,33 @@ pub fn marks(ws: &Workspace) -> Vec<Mark> {
             }
         }
     }
+    if n.kind == "tracker" {
+        tracker_marks(&n, frame, &s, &mut out);
+    }
     out
+}
+
+/// The track params of a tracker node that are in use (`tracks` of four).
+fn tracker_points(n: &Node) -> Vec<String> {
+    let count = param_f(n, "tracks", 0.0).unwrap_or(1.0).clamp(1.0, 4.0) as usize;
+    (1..=count).map(|i| format!("track_{i}")).collect()
+}
+
+/// Each track's path through its keyframes, and the pattern (solid) and
+/// search (dashed) boxes around where it is now.
+fn tracker_marks(n: &Node, frame: f64, s: &impl Fn(V2) -> V2, out: &mut Vec<Mark>) {
+    let pattern = param_v2(n, "pattern", frame).unwrap_or([31.0, 31.0]);
+    let search = param_v2(n, "search", frame).unwrap_or([91.0, 91.0]);
+    for name in tracker_points(n) {
+        let Some(param) = n.params.get(&name) else { continue };
+        let path: Vec<V2> = param.keys().iter().filter_map(|k| k.value.as_vec2()).collect();
+        out.extend(path.windows(2).map(|w| Mark::Line(s(w[0]), s(w[1]))));
+        let Some(at) = param_v2(n, &name, frame) else { continue };
+        out.push(Mark::Poly(box_corners(at, pattern, 0.0).iter().map(|c| s(*c)).collect()));
+        let mut outer: Vec<V2> = box_corners(at, search, 0.0).iter().map(|c| s(*c)).collect();
+        outer.push(outer[0]);
+        out.push(Mark::Dashed(outer));
+    }
 }
 
 /// Paints overlay marks (grayscale: light strokes with a dark outline so
@@ -964,6 +991,43 @@ mod tests {
 
     fn close(a: V2, b: V2) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    #[test]
+    fn tracker_handles_are_its_points_in_use_with_boxes_and_paths() {
+        let key = |frame, x: f64| kompy_core::Keyframe {
+            id: new_id("k"),
+            frame,
+            value: Value::Vec2([x, 0.0]),
+            interp: Default::default(),
+            ease: kompy_core::anim::default_ease(),
+            marker: None,
+        };
+        let mut n = Node {
+            id: "t".into(),
+            kind: "tracker".into(),
+            name: "T".into(),
+            position: [0.0, 0.0],
+            params: BTreeMap::from([
+                ("tracks".to_string(), Param::Static(Value::Number(2.0))),
+                ("track_1".to_string(), Param::Animated { keys: vec![key(0, 0.0), key(1, 4.0), key(2, 9.0)] }),
+                ("track_2".to_string(), Param::Static(Value::Vec2([50.0, 0.0]))),
+                ("pattern".to_string(), Param::Static(Value::Vec2([10.0, 10.0]))),
+            ]),
+            inputs: Default::default(),
+            time: None,
+            bypass: false,
+            overrides: Default::default(),
+            locked: false,
+        };
+        let Editable::Points(points) = editable(&n) else { panic!("tracker points are handles") };
+        assert_eq!(points, vec![("track_1".to_string(), false), ("track_2".to_string(), false)], "pattern and search sizes are not handles");
+        let mut marks = vec![];
+        tracker_marks(&n, 1.0, &|p| p, &mut marks);
+        assert_eq!(marks.iter().filter(|m| matches!(m, Mark::Line(..))).count(), 2, "track 1's path through its three keys");
+        assert!(marks.iter().any(|m| matches!(m, Mark::Poly(c) if close(c[0], [-1.0, -5.0]))), "pattern box around track 1 at frame 1");
+        n.params.insert("tracks".into(), Param::Static(Value::Number(1.0)));
+        assert_eq!(tracker_points(&n), vec!["track_1".to_string()]);
     }
 
     #[test]

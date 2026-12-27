@@ -622,3 +622,105 @@ async fn add_layer_builds_an_animated_element_in_one_call() {
     let r = call(&h, "add_layer", json!({"stack": "title", "source": {"kind": "solid"}})).await;
     assert!(is_err(&r) && text(&r).contains("not a stack"), "{}", text(&r));
 }
+
+/// A blocky noise texture moving by a known keyframed translate, with a
+/// tracker on it. Truth at frame f: [30, -3] + [2, -0.8] * (f - 10).
+async fn tracking_scene(h: &Harness) {
+    let settings = kompy_core::Settings { width: 320, height: 180, duration: 21, ..Default::default() };
+    h.session.lock().apply(kompy_core::Command::SetSettings { settings }, Actor::User).unwrap();
+    let r = call(h, "apply_batch", json!({"commands": [
+        {"op": "add_node", "kind": "solid", "id": "bg"},
+        {"op": "add_node", "kind": "noise", "id": "tex", "inputs": {"source": "bg"}},
+        {"op": "set_param", "node": "tex", "param": "amount", "value": 0.6},
+        {"op": "set_param", "node": "tex", "param": "grain", "value": 3},
+        {"op": "set_param", "node": "tex", "param": "animated", "value": false},
+        {"op": "add_node", "kind": "transform", "id": "move", "inputs": {"source": "tex"}},
+        {"op": "set_keyframe", "node": "move", "param": "translate", "frame": 0, "value": [-20, 8]},
+        {"op": "set_keyframe", "node": "move", "param": "translate", "frame": 20, "value": [20, -8]},
+        {"op": "add_node", "kind": "tracker", "id": "trk", "name": "T", "inputs": {"source": "move"}},
+        {"op": "set_param", "node": "trk", "param": "track_1", "value": [30, -3]}
+    ]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+}
+
+fn track_at(h: &Harness, frame: f64) -> [f64; 2] {
+    let s = h.session.lock();
+    s.project().nodes["trk"].param_at("track_1", frame).unwrap().as_vec2().unwrap()
+}
+
+#[tokio::test]
+async fn track_points_follows_motion_both_ways_in_one_undo_step_each() {
+    let h = start().await;
+    tracking_scene(&h).await;
+    let truth = |f: f64| [30.0 + 2.0 * (f - 10.0), -3.0 - 0.8 * (f - 10.0)];
+
+    let r = call(&h, "track_points", json!({"node": "T", "from": 10, "to": 20})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(v["state"], "done", "{v}");
+    assert_eq!(v["tracks"][0]["frames"], 11, "{v}");
+    assert_eq!(v["tracks"][0]["lost_at"], Json::Null, "{v}");
+    assert!(v["tracks"][0]["min_confidence"].as_f64().unwrap() > 0.9, "{v}");
+
+    // Backward from the same frame extends the same track.
+    let r = call(&h, "track_points", json!({"node": "T", "from": 10, "to": 0})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    for f in [0.0, 5.0, 13.0, 20.0] {
+        let (got, want) = (track_at(&h, f), truth(f));
+        let err = ((got[0] - want[0]).powi(2) + (got[1] - want[1]).powi(2)).sqrt();
+        assert!(err < 0.35, "frame {f}: tracked {got:?}, truth {want:?} ({err:.2} px off)");
+    }
+    {
+        let s = h.session.lock();
+        let n = &s.project().nodes["trk"];
+        assert_eq!(n.params["track_1"].keys().len(), 21, "a key on every frame");
+        assert!(n.param_at("confidence_1", 15.0).unwrap().as_f64().unwrap() > 0.9);
+    }
+
+    // Each job is one undo step: undoing the backward one keeps the forward one.
+    let r = call(&h, "undo", json!({})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(h.session.lock().project().nodes["trk"].params["track_1"].keys().len(), 11);
+}
+
+#[tokio::test]
+async fn layers_follow_a_track() {
+    let h = start().await;
+    tracking_scene(&h).await;
+    let r = call(&h, "track_points", json!({"node": "T", "from": 10, "to": 20})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    // A small white dot pinned to the track, over black.
+    let r = call(&h, "apply_batch", json!({"commands": [
+        {"op": "add_node", "kind": "shape", "id": "dot"},
+        {"op": "set_param", "node": "dot", "param": "shape", "value": "ellipse"},
+        {"op": "set_param", "node": "dot", "param": "dimensions", "value": [6, 6]},
+        {"op": "add_node", "kind": "transform", "id": "pin", "inputs": {"source": "dot"}},
+        {"op": "set_param", "node": "pin", "param": "follow", "value": "T:track_1"}
+    ]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let img = image_of(&call(&h, "render_frame", json!({"node": "pin", "frame": 20})).await);
+    // Track at frame 20 is about [50, -11] from the centre: pixel (210, 79).
+    assert!(img.get_pixel(210, 79)[3] > 200, "the dot sits on the track");
+    assert!(img.get_pixel(160, 90)[3] < 10, "and not at the centre");
+
+    let r = call(&h, "set_params", json!({"node": "pin", "params": {"follow": "T:track_9"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "render_frame", json!({"node": "pin", "frame": 20})).await;
+    assert!(is_err(&r) && text(&r).contains("track_1 .. track_4"), "{}", text(&r));
+}
+
+#[tokio::test]
+async fn track_points_explains_bad_requests() {
+    let h = start().await;
+    tracking_scene(&h).await;
+    let r = call(&h, "track_points", json!({"node": "move"})).await;
+    assert!(is_err(&r) && text(&r).contains("needs a tracker node"), "{}", text(&r));
+    let r = call(&h, "track_points", json!({"node": "T", "tracks": [3]})).await;
+    assert!(is_err(&r) && text(&r).contains("raise its \"tracks\" param"), "{}", text(&r));
+    let r = call(&h, "track_points", json!({"node": "T", "to": 99})).await;
+    assert!(is_err(&r) && text(&r).contains("outside the project"), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "tracker", "id": "lonely"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "track_points", json!({"node": "lonely"})).await;
+    assert!(is_err(&r) && text(&r).contains("nothing connected"), "{}", text(&r));
+}

@@ -445,6 +445,9 @@ fn node_panel(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Contex
             .into_any_element(),
         div().px_3().pt_2().text_color(theme::gray(10)).line_height(px(17.0)).child(spec.doc.clone()).into_any_element(),
     ];
+    if n.kind == "tracker" {
+        body.push(track_controls(ws, &n.id, window, cx));
+    }
     if !spec.params.is_empty() {
         body.push(heading("Parameters"));
     }
@@ -586,6 +589,34 @@ fn project_panel(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         body.push(div().px_3().text_color(theme::gray(9)).child("No edits yet").into_any_element());
     }
     body
+}
+
+/// Track backward / forward from the playhead, or progress and Stop while
+/// a job runs on this tracker.
+fn track_controls(ws: &Workspace, id: &str, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
+    let entity = cx.entity();
+    let row = div().px_3().pt_2().flex().gap_2().items_center();
+    if let Some(job) = ws.running_track(id) {
+        let job_id = job.id;
+        return row
+            .child(div().flex_1().text_color(theme::gray(11)).child(format!("Tracking {} / {} frames", job.frames_done, job.frames_total)))
+            .child(Button::new("track-stop").outline().small().icon(theme::ricon("xmark")).label("Stop").on_click(
+                window.listener_for(&entity, move |ws, _, _, _| ws.cancel_track(job_id)),
+            ))
+            .into_any_element();
+    }
+    let (back, fwd) = (id.to_string(), id.to_string());
+    row.child(
+        Button::new("track-back").outline().small().flex_1().icon(theme::ricon("rewind")).label("Track back").tooltip("Track from the playhead to the first frame").on_click(
+            window.listener_for(&entity, move |ws, _, _, cx| ws.start_track(&back, true, cx)),
+        ),
+    )
+    .child(
+        Button::new("track-fwd").outline().small().flex_1().icon(theme::ricon("forward")).label("Track forward").tooltip("Track from the playhead to the last frame").on_click(
+            window.listener_for(&entity, move |ws, _, _, cx| ws.start_track(&fwd, false, cx)),
+        ),
+    )
+    .into_any_element()
 }
 
 pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {

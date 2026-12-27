@@ -133,6 +133,8 @@ pub struct Workspace {
     pub export_form: Option<crate::export_ui::ExportForm>,
     pub exports: std::sync::Arc<kompy_agent::ExportManager>,
     pub export_progress: Option<(u64, u64, u64)>,
+    /// Tracking jobs, shared with agents.
+    pub tracks: std::sync::Arc<kompy_agent::TrackManager>,
     /// Renders for exports and agents on the shared device (own cache).
     pub agent_render: Option<kompy_agent::RenderFn>,
     /// The MCP socket listener; dropping it removes the socket.
@@ -215,6 +217,7 @@ impl Workspace {
             export_form: None,
             exports: Default::default(),
             export_progress: None,
+            tracks: Default::default(),
             agent_render: None,
             agent: None,
             effect_editor: None,
@@ -483,7 +486,7 @@ impl Workspace {
         match kompy_agent::gpu_render_fn(gpu.clone()) {
             Ok(render) => {
                 let dir = self.dir();
-                match kompy_agent::spawn_listener(self.session.clone(), render.clone(), self.exports.clone(), dir.as_deref()) {
+                match kompy_agent::spawn_listener(self.session.clone(), render.clone(), kompy_agent::Jobs { exports: self.exports.clone(), tracks: self.tracks.clone() }, dir.as_deref()) {
                     Ok(handle) => self.agent = Some(handle),
                     Err(e) => log::warn!("agent listener not started: {e:#}"),
                 }

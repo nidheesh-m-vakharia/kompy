@@ -1,0 +1,26 @@
+{
+  "kind": "tracker",
+  "label": "Tracker",
+  "category": "Tracking",
+  "doc": "Tracks up to four points through its source and passes the source through unchanged. Place each point on a feature, then track forward or backward (inspector, or the agent's track_points tool): every tracked frame becomes a keyframe on track_N, with how well it matched on confidence_N (0-1). Other layers follow a track with a Transform's Follow param (\"Tracker:track_1\") or an expression (param('Tracker', 'track_1')). Points are in pixels from the frame center.",
+  "inputs": [{ "name": "source", "label": "Source" }],
+  "params": [
+    { "name": "tracks", "label": "Tracks", "type": "int", "min": 1, "max": 4, "default": 1,
+      "doc": "How many of the four points are in use." },
+    { "name": "track_1", "label": "Track 1", "type": "point", "default": [0, 0] },
+    { "name": "track_2", "label": "Track 2", "type": "point", "default": [120, 0] },
+    { "name": "track_3", "label": "Track 3", "type": "point", "default": [120, 120] },
+    { "name": "track_4", "label": "Track 4", "type": "point", "default": [0, 120] },
+    { "name": "confidence_1", "label": "Confidence 1", "type": "float", "min": 0, "max": 1, "default": 1 },
+    { "name": "confidence_2", "label": "Confidence 2", "type": "float", "min": 0, "max": 1, "default": 1 },
+    { "name": "confidence_3", "label": "Confidence 3", "type": "float", "min": 0, "max": 1, "default": 1 },
+    { "name": "confidence_4", "label": "Confidence 4", "type": "float", "min": 0, "max": 1, "default": 1 },
+    { "name": "pattern", "label": "Pattern size", "type": "point", "default": [31, 31],
+      "doc": "Width and height of the feature matched around each point, in pixels." },
+    { "name": "search", "label": "Search size", "type": "point", "default": [91, 91],
+      "doc": "Width and height of the area searched for it in the next frame; larger follows faster motion." },
+    { "name": "min_confidence", "label": "Stop below", "type": "float", "min": 0, "max": 1, "default": 0.5,
+      "doc": "A track stops at the first frame matching worse than this (occluded or lost)." }
+  ],
+  "passes": [{ "entry": "main", "inputs": ["source"] }]
+}

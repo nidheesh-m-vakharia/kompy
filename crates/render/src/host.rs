@@ -111,9 +111,10 @@ impl Renderer {
         Ok((path, posed, size))
     }
 
-    /// Where a character's contact point is at `frame`, in project pixels
-    /// from the frame centre (the same space as `position` params).
-    pub(super) fn contact_point(
+    /// Where a follow target is at `frame`, in project pixels from the frame
+    /// centre (the same space as `position` params): a character's contact
+    /// point, or a tracker's track (`track_1` .. `track_4`).
+    pub(super) fn follow_point(
         &mut self,
         project: &kompy_core::Project,
         dir: Option<&Path>,
@@ -122,8 +123,16 @@ impl Renderer {
         frame: i64,
     ) -> Result<[f64; 2]> {
         let n = project.find(node).ok_or_else(|| anyhow!("follow: no node with id or name {node:?}"))?.clone();
+        if n.kind == "tracker" {
+            let kind = self.kinds.get("tracker").ok_or_else(|| anyhow!("tracker kind missing"))?;
+            let values = self.param_values(project, &n, kind, frame as f64)?;
+            return match values.get(point).filter(|_| point.starts_with("track_")).and_then(Value::as_vec2) {
+                Some(p) => Ok(p),
+                None => bail!("follow: tracker {} has no point {point:?}; use track_1 .. track_4", n.id),
+            };
+        }
         if n.kind != "character" {
-            bail!("follow: {} ({}) is not a character node", n.id, n.kind);
+            bail!("follow: {} ({}) is neither a character nor a tracker node", n.id, n.kind);
         }
         let kind = self.kinds.get("character").ok_or_else(|| anyhow!("character kind missing"))?;
         let values = self.param_values(project, &n, kind, frame as f64)?;

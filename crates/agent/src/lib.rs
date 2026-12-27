@@ -17,12 +17,14 @@ mod audio_tools;
 mod export;
 pub mod frames;
 mod server;
+mod track;
 mod transport;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use export::{ExportManager, settings_from_export_node};
+pub use track::{MAX_TRACKS, TrackInfo, TrackManager, TrackReport, TrackRequest, TrackState};
 pub use server::KompyServer;
 pub use transport::{
     AgentHandle, RegistryEntry, bridge_stdio, find_socket, listen, registry_dir, serve, socket_path_for, spawn_listener,
@@ -50,6 +52,14 @@ pub struct RenderJob {
 /// Renders a job and reads it back to CPU memory. Called from worker
 /// threads; may block.
 pub type RenderFn = Arc<dyn Fn(RenderJob) -> anyhow::Result<Pixels> + Send + Sync>;
+
+/// Background jobs a host shares with its agents, so the UI can show and
+/// cancel what an agent started (and the other way round).
+#[derive(Clone, Default)]
+pub struct Jobs {
+    pub exports: Arc<ExportManager>,
+    pub tracks: Arc<TrackManager>,
+}
 
 /// A `RenderFn` backed by its own renderer (and cache) on `gpu`. The app
 /// passes GPUI's shared device; the CLI a headless one.

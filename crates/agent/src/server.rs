@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::export::{ExportManager, settings_from_export_node};
-use crate::{RenderFn, RenderJob};
+use crate::{Jobs, RenderFn, RenderJob};
 
 #[path = "fx_tools.rs"]
 mod fx_tools;
@@ -28,6 +28,8 @@ mod text_tools;
 mod asset_tools;
 #[path = "stack_tools.rs"]
 mod stack_tools;
+#[path = "track_tools.rs"]
+mod track_tools;
 #[path = "layout_tools.rs"]
 mod layout_tools;
 #[path = "collab.rs"]
@@ -51,6 +53,7 @@ pub struct KompyServer {
     session: SharedSession,
     render: RenderFn,
     exports: Arc<ExportManager>,
+    tracks: Arc<crate::TrackManager>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -305,7 +308,7 @@ pub struct JobOptArg {
 
 // ---- helpers -------------------------------------------------------------
 
-fn client_name(peer: &Peer<RoleServer>) -> String {
+pub(crate) fn client_name(peer: &Peer<RoleServer>) -> String {
     peer.peer_info().map(|i| i.client_info.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "agent".into())
 }
 
@@ -407,12 +410,12 @@ pub fn kind_schema(k: &NodeKindSpec) -> Json {
 
 impl KompyServer {
     pub fn new(session: SharedSession, render: RenderFn) -> Self {
-        Self::with_exports(session, render, Arc::new(ExportManager::default()))
+        Self::with_jobs(session, render, Jobs::default())
     }
 
-    /// Shares an export manager (e.g. with the app's own export UI).
-    pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() + Self::text_router() + Self::asset_router() + Self::stack_router() }
+    /// Shares background jobs (e.g. with the app's export and tracking UI).
+    pub fn with_jobs(session: SharedSession, render: RenderFn, jobs: Jobs) -> Self {
+        Self { session, render, exports: jobs.exports, tracks: jobs.tracks, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() + Self::text_router() + Self::asset_router() + Self::stack_router() + Self::track_router() }
     }
 
     pub(crate) fn session(&self) -> &SharedSession {

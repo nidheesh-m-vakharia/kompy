@@ -278,13 +278,14 @@ impl Renderer {
         let frame = req.frame as f64 + self.time_offset;
         let uses_frame = kind.uses_frame();
         let mut values = self.param_values(req.project, node, kind, frame)?;
-        // `follow` ("character:point") pins the translate to a character's
-        // contact point at this frame (translate is then an offset from it).
+        // `follow` ("node:point") pins the translate to a character's contact
+        // point or a tracker's track at this frame (translate is then an
+        // offset from it).
         if let Some(target) = values.get("follow").and_then(Value::as_str).filter(|f| !f.is_empty()).map(String::from) {
             let (who, point) = target.split_once(':').ok_or_else(|| {
-                anyhow!("follow {target:?} on {} must be \"node:point\", e.g. \"hero:hand_r\"", node.id)
+                anyhow!("follow {target:?} on {} must be \"node:point\", e.g. \"hero:hand_r\" or \"Tracker:track_1\"", node.id)
             })?;
-            let at = self.contact_point(req.project, req.dir, who, point, req.frame)?;
+            let at = self.follow_point(req.project, req.dir, who, point, req.frame)?;
             let base = values.get("translate").and_then(Value::as_vec2).unwrap_or([0.0, 0.0]);
             values.insert("translate".into(), Value::Vec2([base[0] + at[0], base[1] + at[1]]));
         }
