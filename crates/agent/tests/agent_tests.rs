@@ -556,3 +556,30 @@ async fn fonts_are_listed_measured_and_unknown_ones_warned_about() {
     let r = call(&h, "set_params", json!({"node": "t", "params": {"font": "Helvetica", "weight": "bold"}})).await;
     assert!(!is_err(&r) && !text(&r).contains("warnings"), "{}", text(&r));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn import_file_writes_and_copies_into_the_project_only() {
+    let h = start().await;
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#;
+    let r = call(&h, "import_file", json!({"content": svg, "dest": "assets/box.svg"})).await;
+    assert!(!is_err(&r) && text(&r).contains("\"path\": \"assets/box.svg\""), "{}", text(&r));
+    assert_eq!(std::fs::read_to_string(dir.join("assets/box.svg")).unwrap(), svg);
+    // Used by a node in the same breath.
+    let r = call(&h, "add_node", json!({"kind": "svg", "id": "box", "params": {"file": "assets/box.svg"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "render_frame", json!({"node": "box", "frame": 0})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    // Copy within the project; refuse to clobber; refuse to leave the project.
+    let r = call(&h, "import_file", json!({"path": "assets/box.svg", "dest": "assets/copy.svg"})).await;
+    assert!(!is_err(&r) && dir.join("assets/copy.svg").exists(), "{}", text(&r));
+    let r = call(&h, "import_file", json!({"content": svg, "dest": "assets/box.svg"})).await;
+    assert!(is_err(&r) && text(&r).contains("overwrite"), "{}", text(&r));
+    let r = call(&h, "import_file", json!({"content": svg, "dest": "../escape.svg"})).await;
+    assert!(is_err(&r) && text(&r).contains("inside the project folder"), "{}", text(&r));
+    let r = call(&h, "import_file", json!({"content": "x", "dest": "assets/run.sh"})).await;
+    assert!(is_err(&r) && text(&r).contains("copy binary files with path"), "{}", text(&r));
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let r = call(&h, "import_file", json!({"path": outside.path().to_str().unwrap()})).await;
+    assert!(is_err(&r) && text(&r).contains("not allowed"), "{}", text(&r));
+}
