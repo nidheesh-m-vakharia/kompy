@@ -9,7 +9,6 @@
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use kompy_core::SharedSession;
@@ -18,8 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::export::ExportManager;
-use crate::{KompyServer, RenderFn};
+use crate::{Jobs, KompyServer, RenderFn};
 
 /// The per-user socket directory, created with mode 0700.
 pub fn registry_dir() -> Result<PathBuf> {
@@ -129,8 +127,8 @@ where
 
 /// Accepts MCP connections on `socket` forever; each gets its own session
 /// over the shared project. Removes a stale socket file first.
-/// Exports started by agents go to `exports`, so a host can show them.
-pub async fn listen(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>, socket: &Path) -> Result<()> {
+/// Jobs started by agents go to `jobs`, so a host can show them.
+pub async fn listen(session: SharedSession, render: RenderFn, jobs: Jobs, socket: &Path) -> Result<()> {
     if socket.exists() {
         std::fs::remove_file(socket)?;
     }
@@ -138,7 +136,7 @@ pub async fn listen(session: SharedSession, render: RenderFn, exports: Arc<Expor
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     loop {
         let (stream, _) = listener.accept().await?;
-        let server = KompyServer::with_exports(session.clone(), render.clone(), exports.clone());
+        let server = KompyServer::with_jobs(session.clone(), render.clone(), jobs.clone());
         tokio::spawn(async move {
             if let Err(e) = serve_with(server, stream).await {
                 log::warn!("agent connection ended: {e:#}");
@@ -166,7 +164,7 @@ impl Drop for AgentHandle {
 pub fn spawn_listener(
     session: SharedSession,
     render: RenderFn,
-    exports: Arc<ExportManager>,
+    jobs: Jobs,
     project_dir: Option<&Path>,
 ) -> Result<AgentHandle> {
     let socket = socket_path_for(project_dir)?;
@@ -181,7 +179,7 @@ pub fn spawn_listener(
     let sock = socket.clone();
     std::thread::Builder::new().name("kompy-agent".into()).spawn(move || {
         runtime.block_on(async move {
-            if let Err(e) = listen(session, render, exports, &sock).await {
+            if let Err(e) = listen(session, render, jobs, &sock).await {
                 log::error!("agent listener stopped: {e:#}");
             }
         })

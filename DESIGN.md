@@ -336,6 +336,27 @@ indices in numeric order. `Project::stack_frame` gives where a stack's clock
 stands at a project frame, following the strips that hold it. The canvas
 uses it to draw each layer's window and playhead in stack and strip rows.
 
+## 10e. Tracking
+
+A `tracker` node passes its source through and holds up to four points as
+ordinary keyframed point params (`track_1` .. `track_4`), each with a
+`confidence_N` param (0-1, keyed per frame). Keyframe editing, undo,
+expressions (`param('Tracker', 'track_1')`) and `follow` ("Tracker:track_1")
+work on tracks unchanged.
+
+Tracking runs as a job (`kompy_agent::TrackManager`, shared by the app and
+agents through `Jobs`, like exports): it renders the tracker's source
+through the host's `RenderFn` at full size, and `kompy_media::track`
+matches each point. That is the classic compositor tracker: a pattern cut
+around the point on the start frame, searched in each frame by normalized
+cross-correlation around a constant-velocity prediction, refined to
+sub-pixel with a parabola fit; the peak score is the confidence. A point
+stops at the first frame below `min_confidence`. When the job ends (done or
+cancelled) one batch writes a key per tracked frame, keeping keys outside
+those frames, so forward and backward runs from one frame build one track.
+Learned trackers (#19) and planar and camera solves (#20, #21) build on
+this.
+
 ## 11. Risks
 
 1. **GPUI fork churn.** gpui-ce is pinned exactly. If it stalls, the viewer

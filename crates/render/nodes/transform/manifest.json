@@ -63,7 +63,7 @@
       "label": "Follow",
       "type": "string",
       "default": "",
-      "doc": "Pin Position to a character contact point, as \"node:point\" (e.g. \"hero:hand_r\"); Position becomes an offset from it."
+      "doc": "Pin Position to a character contact point or a tracker's track, as \"node:point\" (e.g. \"hero:hand_r\" or \"Tracker:track_1\"); Position becomes an offset from it."
     }
   ],
   "passes": [

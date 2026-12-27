@@ -21,6 +21,7 @@ See [DESIGN.md](DESIGN.md) for the architecture and a per-milestone status.
 | Compositing | merge (18 blend modes, premultiplied), transform, crop, premultiply, unpremultiply, shuffle, matte (alpha and luma, normal and inverted) |
 | Effects | blur, sharpen, glow, drop shadow, levels, curves, hue/saturation, exposure, invert, chroma key, noise, distort (wave, twirl, bulge, ripple) |
 | Masks | rectangle, ellipse, bezier; feather, expansion, invert, opacity, add/subtract/intersect/difference chaining, animated points |
+| Tracking | tracker (up to four points, sub-pixel pattern matching, forward and backward, per-frame confidence; layers follow a track) |
 | Outputs | viewer, export |
 
 Every effect marked maskable gets a `mask` input and a `mix` param. Any
@@ -60,7 +61,8 @@ set_keyframes, delete_keyframes, set_time_range, set_mask_path, apply_batch
 (atomic, one undo step), undo, redo, save_project, render_frame (returns a
 PNG), export_start, export_status, export_cancel, list_encoders, add_layer
 (one animated element on a stack in one call), list_fonts, measure_text,
-import_file (copy or write an asset into the project). Errors say
+import_file (copy or write an asset into the project), track_points,
+track_status, track_cancel. Errors say
 what was wrong and what is valid. Agent file access is limited to the project
 folder and paths the person approved in
 `~/Library/Application Support/kompy/approved_paths.json`.

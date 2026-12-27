@@ -18,6 +18,7 @@ mod stack_cards;
 mod theme;
 mod timeline;
 mod toolbar;
+mod track_ui;
 mod viewer;
 mod virtual_rows;
 mod viewer_tools;
