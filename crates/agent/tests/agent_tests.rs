@@ -583,3 +583,42 @@ async fn import_file_writes_and_copies_into_the_project_only() {
     let r = call(&h, "import_file", json!({"path": outside.path().to_str().unwrap()})).await;
     assert!(is_err(&r) && text(&r).contains("not allowed"), "{}", text(&r));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_layer_builds_an_animated_element_in_one_call() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "stack", "id": "shot"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let before = h.session.lock().history().len();
+    let r = call(&h, "add_layer", json!({
+        "stack": "shot", "start": 2, "end": 9, "fade_in": 0.1, "pop": true, "slide": [0, 40],
+        "source": {"kind": "text", "id": "title", "params": {"text": "Hi", "position": [10, 5]}}
+    })).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let out: Json = serde_json::from_str(&text(&r)).unwrap();
+    {
+        let s = h.session.lock();
+        let p = s.project();
+        assert_eq!(s.history().len(), before + 1, "one undo step");
+        let strip = &p.nodes[out["strip"].as_str().unwrap()];
+        assert_eq!(strip.time, Some(kompy_core::TimeRange { start: 2, end: 9, offset: 0 }));
+        assert_eq!(strip.inputs["source"].node, out["transform"].as_str().unwrap());
+        let xf = &p.nodes[out["transform"].as_str().unwrap()];
+        assert_eq!(xf.inputs["source"].node, "title");
+        assert!(xf.params["scale_xy"].expression().is_some_and(|e| e.starts_with("popIn(")));
+        assert_eq!(xf.params["anchor"].value_at(0.0), kompy_core::Value::Vec2([10.0, 5.0]), "pops around the element");
+        assert_eq!(p.nodes["shot"].inputs["layers.0"].node, strip.id);
+    }
+    // A second layer in front renumbers the first behind it.
+    let r = call(&h, "add_layer", json!({"stack": "shot", "front": true, "source": {"kind": "solid", "id": "bg"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let out2: Json = serde_json::from_str(&text(&r)).unwrap();
+    let p = h.session.lock().project().clone();
+    assert_eq!(p.nodes["shot"].inputs["layers.0"].node, out2["strip"].as_str().unwrap());
+    assert_eq!(p.nodes["shot"].inputs["layers.1"].node, out["strip"].as_str().unwrap());
+    assert!(out2["transform"].is_null(), "no entrance, no transform");
+    let r = call(&h, "render_frame", json!({"node": "shot", "frame": 5})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_layer", json!({"stack": "title", "source": {"kind": "solid"}})).await;
+    assert!(is_err(&r) && text(&r).contains("not a stack"), "{}", text(&r));
+}

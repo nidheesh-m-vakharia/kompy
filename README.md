@@ -58,7 +58,9 @@ agent's edits.
 (with JSON schemas), add_node, delete_node, connect, disconnect, set_params,
 set_keyframes, delete_keyframes, set_time_range, set_mask_path, apply_batch
 (atomic, one undo step), undo, redo, save_project, render_frame (returns a
-PNG), export_start, export_status, export_cancel, list_encoders. Errors say
+PNG), export_start, export_status, export_cancel, list_encoders, add_layer
+(one animated element on a stack in one call), list_fonts, measure_text,
+import_file (copy or write an asset into the project). Errors say
 what was wrong and what is valid. Agent file access is limited to the project
 folder and paths the person approved in
 `~/Library/Application Support/kompy/approved_paths.json`.
