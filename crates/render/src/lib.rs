@@ -12,7 +12,7 @@ pub mod sources;
 pub use display::{DisplayTransform, ViewerTarget};
 pub use gpu::Gpu;
 pub use readback::{Encoding, Readback};
-pub use renderer::{RenderRequest, RenderStats, Rendered, Renderer, Tex, resolve_media, working_format};
+pub use renderer::{RenderRequest, RenderStats, Rendered, Renderer, Tex, resolve_media, strip_opacity, working_format};
 
 /// Display texture format handed to the UI. Values are sRGB-encoded by the
 /// display transform; the format itself is non-sRGB so samplers pass them through.

@@ -115,6 +115,7 @@ mod motion;
 mod scene3d;
 #[path = "timeline.rs"]
 mod timeline;
+pub use timeline::strip_opacity;
 
 impl Renderer {
     pub fn new(gpu: Gpu) -> Result<Self> {

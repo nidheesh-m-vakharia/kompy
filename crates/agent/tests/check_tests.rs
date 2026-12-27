@@ -173,3 +173,25 @@ fn hidden_text_is_not_low_contrast() {
     let r = check(&render, &s, "m");
     assert!(!r.issues.iter().any(|i| i.kind == "low_contrast"), "masked-out text is not a contrast problem: {:?}", kinds(&r));
 }
+
+#[test]
+fn text_fading_out_through_a_merge_is_not_low_contrast() {
+    let Some((render, mut s)) = setup(30) else { return };
+    add(&mut s, "solid", "paper", &[("color", WHITE)], &[]);
+    add(&mut s, "shape", "bubble", &[("dimensions", Value::Vec2([300.0, 140.0])), ("fill_color", Value::Vec4([0.05, 0.2, 0.9, 1.0]))], &[]);
+    add(&mut s, "text", "msg", &[("text", Value::String("HI".into())), ("font_size", Value::Number(110.0)), ("color", WHITE)], &[]);
+    add(&mut s, "merge", "bubble_over", &[], &[("background", "paper"), ("foreground", "bubble")]);
+    add(&mut s, "merge", "msg_over", &[], &[("background", "bubble_over"), ("foreground", "msg")]);
+    // Both fade out over the whole range, the way a shot ends.
+    for m in ["bubble_over", "msg_over"] {
+        s.apply(Command::SetExpression { node: m.into(), param: "opacity".into(), expr: "value * (1 - time)".into() }, Actor::User).unwrap();
+    }
+    let r = check(&render, &s, "msg_over");
+    assert!(!r.issues.iter().any(|i| i.kind == "low_contrast"), "text mid-fade is not a readability problem: {:?}", r.sections["text"]);
+    // Without the fade the same layout is readable, and the check still measures it.
+    for m in ["bubble_over", "msg_over"] {
+        s.apply(Command::ClearExpression { node: m.into(), param: "opacity".into() }, Actor::User).unwrap();
+    }
+    let r = check(&render, &s, "msg_over");
+    assert!(r.sections["text"]["contrast"].as_array().is_some_and(|c| !c.is_empty()), "{}", r.sections["text"]);
+}

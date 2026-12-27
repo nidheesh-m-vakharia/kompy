@@ -78,6 +78,52 @@ pub fn contrast_ratio(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// A param's value at `frame` with its expression run (when the engine is
+/// available), else its static or keyed value, else `default`.
+fn resolved(ctx: &Ctx, engine: Option<&kompy_script::ScriptEngine>, n: &Node, param: &str, frame: f64, default: f64) -> f64 {
+    let p = n.params.get(param);
+    let v = match (p, engine) {
+        (Some(p), Some(e)) if p.expression().is_some() => e.resolve(&ctx.project, &n.id, param, frame).ok(),
+        (Some(p), _) => Some(p.value_at(frame)),
+        (None, _) => None,
+    };
+    v.and_then(|v| v.as_f64()).unwrap_or(default)
+}
+
+/// How opaque node `id` is in the checked output at `frame`: the merges it
+/// is the foreground of and the strips it passes through multiply in their
+/// opacity (and fades); the most opaque path wins.
+fn shown_opacity(ctx: &Ctx, engine: Option<&kompy_script::ScriptEngine>, id: &str, frame: f64, depth: usize) -> f64 {
+    if id == ctx.node || depth > 64 {
+        return 1.0;
+    }
+    let f = frame.round() as i64;
+    let mut best: Option<f64> = None;
+    for (down, port) in ctx.project.downstream_links(id) {
+        if !ctx.upstream.contains(&down) {
+            continue;
+        }
+        let n = &ctx.project.nodes[&down];
+        let here = match (n.kind.as_str(), port.as_str()) {
+            (_, "mask") => continue,
+            ("merge", "foreground") if n.bypass => 1.0,
+            ("merge", "foreground") if !n.visible_at(f) => 0.0,
+            ("merge", "foreground") => resolved(ctx, engine, n, "opacity", frame, 1.0) * resolved(ctx, engine, n, "mix", frame, 1.0),
+            ("strip", _) if !n.visible_at(f) => 0.0,
+            ("strip", _) if n.bypass => 1.0,
+            ("strip", _) => {
+                let values: BTreeMap<String, Value> =
+                    [("opacity", 1.0), ("fade_in", 0.0), ("fade_out", 0.0)].map(|(k, d)| (k.to_string(), Value::Number(resolved(ctx, engine, n, k, frame, d)))).into();
+                kompy_render::strip_opacity(n, &values, f, ctx.project.settings.frame_rate.as_f64())
+            }
+            _ => 1.0,
+        };
+        let o = here.clamp(0.0, 1.0) * shown_opacity(ctx, engine, &down, frame, depth + 1);
+        best = Some(best.map_or(o, |b: f64| b.max(o)));
+    }
+    best.unwrap_or(1.0)
+}
+
 pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
     let texts: Vec<&Node> = ctx.nodes().filter(|n| n.kind == "text").collect();
     if texts.is_empty() {
@@ -98,6 +144,7 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
     sample_frames.dedup();
 
     let mut ts = TextSystem::new();
+    let engine = kompy_script::ScriptEngine::new().ok();
     let mut cache: HashMap<(String, String), (Layout, f64)> = HashMap::new();
     let mut cropped: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     let mut overlaps: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
@@ -119,6 +166,13 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
             boxes.push((n, bx));
 
             // Contrast: inked vs uninked analysis pixels inside the box.
+            // Text partly faded (or fading) on its way to the output is
+            // mid-transition, not unreadable: measure it only when fully shown.
+            let shown = shown_opacity(ctx, engine.as_ref(), &n.id, t, 0);
+            let settled = (shown_opacity(ctx, engine.as_ref(), &n.id, t + 1.0, 0) - shown).abs() < 0.02;
+            if shown < 0.9 || !settled {
+                continue;
+            }
             if let Some(s) = ctx.sample(frame) {
                 let (mut ink_l, mut bg_l) = (Vec::new(), Vec::new());
                 let sc = ctx.scale as f64;

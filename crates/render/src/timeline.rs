@@ -152,7 +152,7 @@ impl Renderer {
 
 /// A strip's opacity at `frame`: its opacity param times the fade ramps at
 /// the ends of its time range (fades need a range to measure from).
-fn strip_opacity(node: &Node, values: &std::collections::BTreeMap<String, Value>, frame: i64, fps: f64) -> f64 {
+pub fn strip_opacity(node: &Node, values: &std::collections::BTreeMap<String, Value>, frame: i64, fps: f64) -> f64 {
     let num = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     let mut o = values.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
     if let Some(t) = node.time {
