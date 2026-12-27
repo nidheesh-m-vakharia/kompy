@@ -59,7 +59,8 @@ pub fn migrate(raw: &mut serde_json::Value) -> Result<(), FileError> {
 /// Schema 2 works in ACEScg: colors stored as linear Rec.709 are converted
 /// so the project looks the same. Colors are the 4-number values of params
 /// (static, keyframed, under an expression, and layout overrides) and the
-/// style palette. Colors an expression computes cannot be converted.
+/// style palette. Colors an expression computes cannot be converted. Media
+/// nodes' `colorspace` param splits into `input_transfer` and `input_gamut`.
 fn migrate_to_2(raw: &mut serde_json::Value) {
     use serde_json::Value as J;
     fn color(v: &mut J) {
@@ -77,10 +78,29 @@ fn migrate_to_2(raw: &mut serde_json::Value) {
             color(p);
         }
     }
+    // Old colorspace values: one transfer over Rec.709 primaries.
+    fn split_colorspace(params: &mut serde_json::Map<String, J>) {
+        let Some(old) = params.remove("colorspace") else { return };
+        let transfer = match old.as_str() {
+            Some("srgb") => "srgb",
+            Some("bt709") => "rec709",
+            Some("linear") => "linear",
+            _ => return,
+        };
+        params.insert("input_transfer".into(), J::from(transfer));
+        params.insert("input_gamut".into(), J::from("rec709"));
+    }
     if let Some(nodes) = raw.get_mut("nodes").and_then(J::as_object_mut) {
         for node in nodes.values_mut() {
+            let media = matches!(node.get("kind").and_then(J::as_str), Some("video" | "image" | "image_sequence"));
             if let Some(params) = node.get_mut("params").and_then(J::as_object_mut) {
                 params.values_mut().for_each(param);
+                if media {
+                    split_colorspace(params);
+                }
+            }
+            if media && let Some(layouts) = node.get_mut("overrides").and_then(J::as_object_mut) {
+                layouts.values_mut().filter_map(J::as_object_mut).for_each(split_colorspace);
             }
             if let Some(layouts) = node.get_mut("overrides").and_then(J::as_object_mut) {
                 layouts.values_mut().filter_map(J::as_object_mut).flat_map(|o| o.values_mut()).for_each(param);

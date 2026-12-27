@@ -14,7 +14,7 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
         let at = n.time.map_or(ctx.start, |t| t.start.max(ctx.start));
         match found {
             Ok(c) => {
-                inputs.insert(element(n), serde_json::json!({"colorspace": c.space.name(), "explicit": c.explicit, "assumed": c.assumed}));
+                inputs.insert(element(n), c.to_json());
                 if c.assumed {
                     report.issues.push(ctx.issue(
                         at,
@@ -22,8 +22,12 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
                         element(n),
                         "colorspace_assumed",
                         Severity::Warning,
-                        format!("the file does not say what color space it is in, so it is taken as {}", c.space.name()),
-                        "if the picture looks flat or the colors are off, set the node's colorspace param to the camera's format (e.g. sony_slog3, arri_logc4, apple_log)".into(),
+                        format!(
+                            "the file does not say what color space it is in, so it is taken as transfer {} with gamut {}",
+                            c.space.transfer.name(),
+                            c.space.gamut.name()
+                        ),
+                        "if the picture looks flat or the colors are off, set the node's input_transfer (e.g. sony_slog3, arri_logc4, apple_log) and input_gamut (e.g. sony_sgamut3_cine, arri_wide_gamut_4, rec2020) to the camera's format".into(),
                     ));
                 }
             }

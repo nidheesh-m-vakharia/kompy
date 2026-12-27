@@ -295,7 +295,7 @@ fn video_maps_project_frames_to_source_frames() {
     let mut settings = t.s.project().settings.clone();
     settings.frame_rate = Rational::new(10, 1);
     t.s.apply(Command::SetSettings { settings }, Actor::User).unwrap();
-    t.add("video", "v", vec![("file", Value::String("rb.mov".into())), ("colorspace", Value::String("srgb".into()))], &[]);
+    t.add("video", "v", vec![("file", Value::String("rb.mov".into())), ("input_transfer", Value::String("srgb".into()))], &[]);
     let at = |t: &mut T, f| t.render_at("v", f, Some(dir.path()), Encoding::SrgbStraight).pixel(16, 16);
     let red = |c: [f32; 4]| c[0] > 0.9 && c[2] < 0.05;
     let blue = |c: [f32; 4]| c[2] > 0.9 && c[0] < 0.05;
@@ -348,9 +348,16 @@ fn media_decodes_every_color_space_into_acescg() {
     }
     img.save(dir.path().join("codes.png")).unwrap();
     let mut t = setup(4, 1);
+    // Every camera/tag preset, set as its two halves.
     for (name, _, space) in ColorSpace::NAMED {
         let id = format!("i_{name}");
-        t.add("image", &id, vec![("file", Value::String("codes.png".into())), ("fit", Value::String("none".into())), ("colorspace", Value::String(name.into()))], &[]);
+        let params = vec![
+            ("file", Value::String("codes.png".into())),
+            ("fit", Value::String("none".into())),
+            ("input_transfer", Value::String(space.transfer.name().into())),
+            ("input_gamut", Value::String(space.gamut.name().into())),
+        ];
+        t.add("image", &id, params, &[]);
         let px = t.render_at(&id, 0, Some(dir.path()), Encoding::LinearStraight);
         for (i, c) in codes.iter().enumerate() {
             let code = c.map(|v| q(v) as f64 / 65535.0);

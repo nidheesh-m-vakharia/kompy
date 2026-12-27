@@ -7,7 +7,8 @@
   "params": [
     { "name": "file", "label": "File", "type": "file", "default": "" },
     { "name": "fit", "label": "Fit", "type": "enum", "options": ["fit", "fill", "stretch", "none"], "default": "fit" },
-    {"name": "colorspace", "label": "Color space", "type": "enum", "options": ["auto", "srgb", "bt709", "linear", "display_p3", "rec2020", "acescg", "aces2065", "arri_logc3", "arri_logc4", "sony_slog3", "sony_slog3_cine", "panasonic_vlog", "canon_log3", "red_log3g10", "apple_log", "davinci_intermediate"], "default": "auto", "doc": "How the decoded values map into Kompy's working space (linear ACEScg). auto reads the file's color tags and camera metadata (S-Log3, LogC, V-Log, Apple Log...); untagged video is taken as Rec.709 and check reports it. Set it only for mis-tagged footage."}
+    {"name": "input_transfer", "label": "Input transfer", "type": "enum", "options": ["auto", "srgb", "rec709", "linear", "arri_logc3", "arri_logc4", "sony_slog3", "panasonic_vlog", "canon_log3", "red_log3g10", "apple_log", "davinci_intermediate"], "default": "auto", "doc": "The input's transfer: its gamma or log curve. auto reads the file's color tags and camera metadata (S-Log3, LogC, V-Log, Apple Log...); untagged video is taken as Rec.709 and check reports it. Set it for mis-tagged footage."},
+    {"name": "input_gamut", "label": "Input gamut", "type": "enum", "options": ["auto", "rec709", "p3_d65", "rec2020", "aces_ap0", "aces_ap1", "arri_wide_gamut_3", "arri_wide_gamut_4", "sony_sgamut3", "sony_sgamut3_cine", "panasonic_vgamut", "canon_cinema_gamut", "red_wide_gamut", "davinci_wide_gamut"], "default": "auto", "doc": "The input's gamut: its RGB primaries. auto reads the file's tags and camera metadata (S-Gamut3, ARRI Wide Gamut...), else Rec.709. Set either half on its own; Kompy converts into its working space, linear ACEScg."}
   ],
   "passes": [{ "entry": "main", "inputs": ["media"] }]
 }

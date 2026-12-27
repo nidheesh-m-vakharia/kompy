@@ -763,17 +763,36 @@ async fn untagged_video_is_flagged_and_explicit_spaces_win() {
     assert!(!is_err(&r), "{}", text(&r));
     let r = call(&h, "get_node", json!({"node": "v"})).await;
     let v: Json = serde_json::from_str(&text(&r)).unwrap();
-    assert_eq!(v["input_color"], json!({"colorspace": "bt709", "explicit": false, "assumed": true}), "{}", v["input_color"]);
+    assert_eq!(
+        v["input_color"],
+        json!({"input_transfer": "rec709", "input_gamut": "rec709", "explicit": {"transfer": false, "gamut": false}, "assumed": true}),
+        "{}",
+        v["input_color"]
+    );
     let r = call(&h, "check", json!({"node": "v"})).await;
     assert!(text(&r).contains("colorspace_assumed"), "{}", text(&r));
 
-    let r = call(&h, "set_params", json!({"node": "v", "params": {"colorspace": "sony_slog3"}})).await;
+    // Each half on its own: the transfer set, the gamut still from the file.
+    let r = call(&h, "set_params", json!({"node": "v", "params": {"input_transfer": "sony_slog3"}})).await;
     assert!(!is_err(&r), "{}", text(&r));
     let r = call(&h, "get_node", json!({"node": "v"})).await;
     let v: Json = serde_json::from_str(&text(&r)).unwrap();
-    assert_eq!(v["input_color"], json!({"colorspace": "sony_slog3", "explicit": true, "assumed": false}));
+    assert_eq!(v["input_color"]["input_transfer"], "sony_slog3");
+    assert_eq!(v["input_color"]["input_gamut"], "rec709");
+    assert_eq!(v["input_color"]["explicit"], json!({"transfer": true, "gamut": false}));
+    assert_eq!(v["input_color"]["assumed"], true, "the gamut is still a guess");
+    let r = call(&h, "set_params", json!({"node": "v", "params": {"input_gamut": "sony_sgamut3_cine"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "get_node", json!({"node": "v"})).await;
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(
+        v["input_color"],
+        json!({"input_transfer": "sony_slog3", "input_gamut": "sony_sgamut3_cine", "explicit": {"transfer": true, "gamut": true}, "assumed": false})
+    );
     let r = call(&h, "check", json!({"node": "v"})).await;
-    assert!(!text(&r).contains("colorspace_assumed"), "an explicit space is not a guess");
+    assert!(!text(&r).contains("colorspace_assumed"), "both halves explicit: not a guess");
+    let r = call(&h, "set_params", json!({"node": "v", "params": {"input_gamut": "pal"}})).await;
+    assert!(is_err(&r) && text(&r).contains("sony_sgamut3_cine"), "invalid values list the gamuts: {}", text(&r));
 }
 
 #[tokio::test(flavor = "multi_thread")]

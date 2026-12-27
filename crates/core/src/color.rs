@@ -2,8 +2,9 @@
 //! primaries, ACES white). Media is converted into it when decoded, and out
 //! of it by the output format (Rec.709 for video, sRGB for stills and the
 //! viewer, ACEScg for EXR). Nothing about this is configurable; inputs are
-//! identified from their files (`ColorSpace::detect_*`), with a per-node
-//! override for mis-tagged media.
+//! identified from their files (`ColorSpace::detect_*`). Media nodes can set
+//! the input transfer (gamma or log curve) and the input gamut separately
+//! (`Transfer::NAMED`, `Gamut::NAMED`), each falling back to the file.
 //!
 //! This module is the single source of truth: matrices are derived here
 //! from published primaries and white points (Bradford adaptation to the
@@ -71,6 +72,31 @@ impl Gamut {
         }
     }
 
+    /// Param values of the media nodes' `input_gamut`, with labels.
+    pub const NAMED: [(&'static str, &'static str, Gamut); 13] = [
+        ("rec709", "Rec.709 / sRGB", Gamut::Rec709),
+        ("p3_d65", "P3-D65 (Display P3)", Gamut::P3D65),
+        ("rec2020", "Rec.2020", Gamut::Rec2020),
+        ("aces_ap0", "ACES AP0 (ACES2065-1)", Gamut::Ap0),
+        ("aces_ap1", "ACES AP1 (ACEScg)", Gamut::Ap1),
+        ("arri_wide_gamut_3", "ARRI Wide Gamut 3", Gamut::ArriWideGamut3),
+        ("arri_wide_gamut_4", "ARRI Wide Gamut 4", Gamut::ArriWideGamut4),
+        ("sony_sgamut3", "Sony S-Gamut3", Gamut::SGamut3),
+        ("sony_sgamut3_cine", "Sony S-Gamut3.Cine", Gamut::SGamut3Cine),
+        ("panasonic_vgamut", "Panasonic V-Gamut", Gamut::VGamut),
+        ("canon_cinema_gamut", "Canon Cinema Gamut", Gamut::CinemaGamut),
+        ("red_wide_gamut", "RED Wide Gamut RGB", Gamut::RedWideGamut),
+        ("davinci_wide_gamut", "DaVinci Wide Gamut", Gamut::DavinciWideGamut),
+    ];
+
+    pub fn named(name: &str) -> Option<Gamut> {
+        Gamut::NAMED.iter().find(|(n, ..)| *n == name).map(|(.., g)| *g)
+    }
+
+    pub fn name(self) -> &'static str {
+        Gamut::NAMED.iter().find(|(.., g)| *g == self).map_or("rec709", |(n, ..)| n)
+    }
+
     /// RGB in this gamut -> ACEScg.
     pub fn to_working(self) -> Mat3 {
         let [r, g, b, w] = self.chromaticities();
@@ -128,6 +154,29 @@ impl Transfer {
         Transfer::AppleLog,
         Transfer::DavinciIntermediate,
     ];
+
+    /// Param values of the media nodes' `input_transfer`, with labels.
+    pub const NAMED: [(&'static str, &'static str, Transfer); 11] = [
+        ("srgb", "sRGB", Transfer::Srgb),
+        ("rec709", "Rec.709 / Rec.2020 (gamma 2.4)", Transfer::Gamma24),
+        ("linear", "Linear", Transfer::Linear),
+        ("arri_logc3", "ARRI LogC3", Transfer::ArriLogC3),
+        ("arri_logc4", "ARRI LogC4", Transfer::ArriLogC4),
+        ("sony_slog3", "Sony S-Log3", Transfer::SonySLog3),
+        ("panasonic_vlog", "Panasonic V-Log", Transfer::PanasonicVLog),
+        ("canon_log3", "Canon Log 3", Transfer::CanonLog3),
+        ("red_log3g10", "RED Log3G10", Transfer::RedLog3G10),
+        ("apple_log", "Apple Log", Transfer::AppleLog),
+        ("davinci_intermediate", "DaVinci Intermediate", Transfer::DavinciIntermediate),
+    ];
+
+    pub fn named(name: &str) -> Option<Transfer> {
+        Transfer::NAMED.iter().find(|(n, ..)| *n == name).map(|(.., t)| *t)
+    }
+
+    pub fn name(self) -> &'static str {
+        Transfer::NAMED.iter().find(|(.., t)| *t == self).map_or("linear", |(n, ..)| n)
+    }
 
     /// Code value -> scene-linear. Mirrored in WGSL by `wgsl_library`.
     pub fn decode(self, v: f64) -> f64 {
@@ -206,8 +255,9 @@ impl Transfer {
     }
 }
 
-/// An input color space: a transfer and a gamut. The names are the values
-/// of the media nodes' `colorspace` param.
+/// An input color space: a transfer and a gamut. The presets below are
+/// what cameras and file tags name; media nodes set the two halves with
+/// their `input_transfer` and `input_gamut` params.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ColorSpace {
     pub transfer: Transfer,
@@ -220,8 +270,8 @@ impl ColorSpace {
     pub const LINEAR_REC709: ColorSpace = ColorSpace { transfer: Transfer::Linear, gamut: Gamut::Rec709 };
     pub const ACESCG: ColorSpace = ColorSpace { transfer: Transfer::Linear, gamut: Gamut::Ap1 };
 
-    /// Every named space (param value, label, space). "bt709" and "linear"
-    /// keep the names projects already use.
+    /// Named presets (name, label, space): what tags and camera metadata
+    /// identify.
     pub const NAMED: [(&'static str, &'static str, ColorSpace); 16] = [
         ("srgb", "sRGB", ColorSpace::SRGB),
         ("bt709", "Rec.709 (gamma 2.4)", ColorSpace::REC709),
@@ -245,8 +295,13 @@ impl ColorSpace {
         ColorSpace::NAMED.iter().find(|(n, ..)| *n == name).map(|(_, _, c)| *c)
     }
 
-    pub fn name(self) -> &'static str {
-        ColorSpace::NAMED.iter().find(|(.., c)| *c == self).map_or("custom", |(n, ..)| n)
+    /// The space with either half replaced by an explicit `input_transfer`
+    /// or `input_gamut` param value ("auto" or unknown keeps this one's).
+    pub fn with_overrides(self, transfer: &str, gamut: &str) -> ColorSpace {
+        ColorSpace {
+            transfer: Transfer::named(transfer).unwrap_or(self.transfer),
+            gamut: Gamut::named(gamut).unwrap_or(self.gamut),
+        }
     }
 
     /// Code values -> ACEScg.
@@ -492,9 +547,9 @@ mod tests {
         let d = ColorSpace::detect_video(Some("bt2020"), Some("bt2020-10"), &[]);
         assert_eq!((d.space.gamut, d.space.transfer, d.assumed), (Gamut::Rec2020, Transfer::Gamma24, false));
         let d = ColorSpace::detect_video(None, None, &["arri logc4".into()]);
-        assert_eq!((d.space.name(), d.assumed), ("arri_logc4", false));
+        assert_eq!((d.space, d.assumed), (ColorSpace::named("arri_logc4").unwrap(), false));
         let d = ColorSpace::detect_video(None, None, &["s-log3-cine".into()]);
-        assert_eq!(d.space.name(), "sony_slog3_cine");
+        assert_eq!((d.space.transfer.name(), d.space.gamut.name()), ("sony_slog3", "sony_sgamut3_cine"));
         let d = ColorSpace::detect_video(None, None, &[]);
         assert_eq!((d.space, d.assumed), (ColorSpace::REC709, true), "untagged video is assumed Rec.709");
         assert_eq!(ColorSpace::detect_still(Some("Display P3")).space.gamut, Gamut::P3D65);
@@ -504,5 +559,18 @@ mod tests {
         for (name, _, space) in ColorSpace::NAMED {
             assert_eq!(ColorSpace::named(name), Some(space));
         }
+        for (name, _, t) in Transfer::NAMED {
+            assert_eq!((Transfer::named(name), t.name()), (Some(t), name));
+        }
+        for (name, _, g) in Gamut::NAMED {
+            assert_eq!((Gamut::named(name), g.name()), (Some(g), name));
+        }
+        assert_eq!(Transfer::NAMED.len(), Transfer::ALL.len());
+        assert_eq!(Gamut::NAMED.len(), Gamut::ALL.len());
+        // Either half can be set on its own.
+        let s = ColorSpace::REC709.with_overrides("sony_slog3", "auto");
+        assert_eq!((s.transfer, s.gamut), (Transfer::SonySLog3, Gamut::Rec709));
+        let s = ColorSpace::REC709.with_overrides("auto", "rec2020");
+        assert_eq!((s.transfer, s.gamut), (Transfer::Gamma24, Gamut::Rec2020));
     }
 }

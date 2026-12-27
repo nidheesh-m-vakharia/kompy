@@ -90,42 +90,66 @@ pub fn wgsl_library() -> &'static str {
 }
 
 /// The color space a media node (video, image, image sequence) decodes
-/// from, and where that came from.
+/// from, and where each half came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputColor {
     pub space: kompy_core::color::ColorSpace,
-    /// Set explicitly with the node's `colorspace` param (else read from the file).
-    pub explicit: bool,
-    /// Nothing in the file identified it, so a default was taken.
+    /// Set explicitly with the node's `input_transfer` param (else from the file).
+    pub explicit_transfer: bool,
+    /// Set explicitly with the node's `input_gamut` param (else from the file).
+    pub explicit_gamut: bool,
+    /// Nothing in the file identified it, so a default (Rec.709) was taken
+    /// for the half or halves left on auto.
     pub assumed: bool,
 }
 
+impl InputColor {
+    /// How agents see it (get_node, check).
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "input_transfer": self.space.transfer.name(),
+            "input_gamut": self.space.gamut.name(),
+            "explicit": {"transfer": self.explicit_transfer, "gamut": self.explicit_gamut},
+            "assumed": self.assumed,
+        })
+    }
+}
+
 /// What `node` decodes as: None for nodes that are not media inputs, or
-/// that have no file yet. Probes the file (first frame for a sequence).
+/// that have no file yet. Probes the file (first frame for a sequence)
+/// unless both halves are set explicitly.
 pub fn input_color(dir: Option<&std::path::Path>, node: &kompy_core::Node) -> Option<anyhow::Result<InputColor>> {
-    use kompy_core::color::ColorSpace;
+    use kompy_core::color::{ColorSpace, Detected, Gamut, Transfer};
     if !matches!(node.kind.as_str(), "video" | "image" | "image_sequence") {
         return None;
     }
     let param = |name: &str| node.param_at(name, 0.0).and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    if let Some(space) = ColorSpace::named(&param("colorspace")) {
-        return Some(Ok(InputColor { space, explicit: true, assumed: false }));
-    }
+    let (transfer, gamut) = (param("input_transfer"), param("input_gamut"));
+    let explicit_transfer = Transfer::named(&transfer).is_some();
+    let explicit_gamut = Gamut::named(&gamut).is_some();
     let file = param("file");
-    if file.is_empty() {
+    let detected = if explicit_transfer && explicit_gamut {
+        Ok(Detected { space: ColorSpace::REC709, assumed: false })
+    } else if file.is_empty() {
         return None;
-    }
-    let detected = (|| -> anyhow::Result<_> {
-        Ok(match node.kind.as_str() {
-            "video" => kompy_media::video::probe(&crate::resolve_media(dir, &file))?.color(),
-            "image" => kompy_media::still::color_of(&crate::resolve_media(dir, &file))?,
-            _ => {
-                let start = node.param_at("start_frame", 0.0).and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
-                kompy_media::still::color_of(&crate::resolve_media(dir, &kompy_media::video::sequence_path(&file, start)?))?
-            }
-        })
-    })();
-    Some(detected.map(|d| InputColor { space: d.space, explicit: false, assumed: d.assumed }))
+    } else {
+        (|| -> anyhow::Result<_> {
+            Ok(match node.kind.as_str() {
+                "video" => kompy_media::video::probe(&crate::resolve_media(dir, &file))?.color(),
+                "image" => kompy_media::still::color_of(&crate::resolve_media(dir, &file))?,
+                _ => {
+                    let start = node.param_at("start_frame", 0.0).and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                    kompy_media::still::color_of(&crate::resolve_media(dir, &kompy_media::video::sequence_path(&file, start)?))?
+                }
+            })
+        })()
+    };
+    Some(detected.map(|d| InputColor {
+        space: d.space.with_overrides(&transfer, &gamut),
+        explicit_transfer,
+        explicit_gamut,
+        assumed: d.assumed && !(explicit_transfer && explicit_gamut),
+    }))
 }
 
 #[cfg(test)]

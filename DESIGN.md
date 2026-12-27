@@ -190,8 +190,9 @@ SetSettings, Batch(Vec<Command>)
   decided only by formats. Media nodes resolve their input space from the
   file (video color tags and camera log names in metadata, ICC profile
   descriptions, EXR chromaticities; untagged video is assumed Rec.709 and
-  `check` says so) unless their `colorspace` param names one, and decode
-  with `to_work(code, transfer, gamut)`. Outputs convert by format: sRGB
+  `check` says so); their `input_transfer` and `input_gamut` params
+  override either half on its own. They decode with
+  `to_work(code, transfer, gamut)`. Outputs convert by format: sRGB
   for stills and the viewer, Rec.709 primaries with the BT.1886 gamma 2.4
   for video (tagged bt709, so a reference display matches the viewer;
   QuickTime's own gamma makes it look slightly lighter), ACEScg for EXR

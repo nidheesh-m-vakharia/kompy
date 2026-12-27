@@ -53,9 +53,9 @@ each input is converted from the color space its file declares (video tags
 and camera log metadata such as S-Log3, LogC3/4, V-Log, Canon Log 3,
 Log3G10, Apple Log and DaVinci Intermediate; ICC profiles; EXR
 chromaticities), and each output by its format (video Rec.709 gamma 2.4,
-stills and the viewer sRGB, EXR ACEScg). A media node's Color space param
-sets the space explicitly for mis-tagged files, and `check` flags inputs
-whose space had to be assumed. Color params are linear ACEScg; agents can
+stills and the viewer sRGB, EXR ACEScg). A media node's Input transfer (gamma or
+log curve) and Input gamut (primaries) params set either half explicitly for
+mis-tagged files, and `check` flags inputs whose space had to be assumed. Color params are linear ACEScg; agents can
 pass sRGB hex (`"#ff6600"`). Only nodes downstream of a change
 re-render (content-hash cache, GPU texture pool with a memory budget).
 

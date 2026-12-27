@@ -542,7 +542,7 @@ impl KompyServer {
             "project": s.project(),
             "color": {
                 "working_space": "ACEScg: scene-linear, AP1 primaries, ACES white; colors are [r, g, b, a] in it (or \"#rrggbb\" sRGB hex)",
-                "inputs": "converted from the color space each media file declares (colorspace param overrides)",
+                "inputs": "converted from the transfer and gamut each media file declares; a media node's input_transfer and input_gamut params set either explicitly",
                 "outputs": {"video": "Rec.709 primaries, BT.1886 gamma 2.4", "stills": "sRGB", "exr": "ACEScg (linear AP1)", "viewer": "sRGB"},
             },
             "history": s.history(),
@@ -563,7 +563,7 @@ impl KompyServer {
         let expressions = expressions::describe_expressions(p, n, 0.0);
         // Media inputs: the color space they decode from, and why.
         let color = kompy_render::color::input_color(s.dir(), n).map(|r| match r {
-            Ok(c) => json!({"colorspace": c.space.name(), "explicit": c.explicit, "assumed": c.assumed}),
+            Ok(c) => c.to_json(),
             Err(e) => json!({"error": format!("{e:#}")}),
         });
         ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id), "expressions": expressions, "input_color": color}))
@@ -1074,8 +1074,8 @@ impl ServerHandler for KompyServer {
              params are [r, g, b, a] in linear ACEScg, NOT sRGB: [1, 0, 0, 1] is ACEScg red, more saturated than sRGB \
              red. To use an sRGB/hex color, pass a string like \"#ff6600\" and Kompy converts it. Media is converted \
              into ACEScg from the color space its file declares (video tags and camera log metadata, ICC profiles, EXR \
-             chromaticities); set a media node's colorspace param only when a file is mis-tagged (check warns with \
-             colorspace_assumed). Exports convert out by format: video Rec.709 gamma 2.4, stills sRGB, EXR stays ACEScg.",
+             chromaticities); a media node's input_transfer (gamma or log curve) and input_gamut (primaries) params set \
+             either half explicitly when a file is mis-tagged (check warns with colorspace_assumed). Exports convert out by format: video Rec.709 gamma 2.4, stills sRGB, EXR stays ACEScg.",
         )
     }
 }

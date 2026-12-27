@@ -365,10 +365,10 @@ impl Renderer {
     }
 }
 
-/// The color space a media node decodes from: its `colorspace` param when
-/// set explicitly, else what the file says (`auto`).
+/// The color space a media node decodes from: its `input_transfer` and
+/// `input_gamut` params where set, each half otherwise what the file says.
 fn resolve_color(values: &BTreeMap<String, Value>, detected: Detected) -> ColorSpace {
-    ColorSpace::named(param_str(values, "colorspace")).unwrap_or(detected.space)
+    detected.space.with_overrides(param_str(values, "input_transfer"), param_str(values, "input_gamut"))
 }
 
 fn color_extra(c: ColorSpace) -> Vec<(&'static str, Extra)> {
