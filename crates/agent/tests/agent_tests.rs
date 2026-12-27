@@ -538,3 +538,21 @@ async fn batch_takes_single_tool_shapes_partial_settings_and_rejects_unknown_fie
     let r = call(&h, "apply_batch", json!({"commands": [{"op": "frobnicate"}]})).await;
     assert!(is_err(&r) && text(&r).contains("unknown op"), "{}", text(&r));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fonts_are_listed_measured_and_unknown_ones_warned_about() {
+    let h = start().await;
+    let r = call(&h, "list_fonts", json!({"query": "helvetica"})).await;
+    assert!(!is_err(&r) && text(&r).contains("\"Helvetica\"") && text(&r).contains("\"weight\": 700"), "{}", text(&r));
+    let r = call(&h, "measure_text", json!({"text": "Big meeting at 3.", "font": "Helvetica", "font_size": 30, "weight": "medium"})).await;
+    let m: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert!(m["width"].as_f64().unwrap() > 150.0 && m["lines"] == json!(1) && m.get("warning").is_none(), "{m}");
+    let r = call(&h, "measure_text", json!({"text": "x", "font_size": 30, "weight": "heavy"})).await;
+    assert!(is_err(&r) && text(&r).contains("extra_bold"), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "text", "id": "t", "params": {"font": "Nope Sans"}})).await;
+    assert!(!is_err(&r) && text(&r).contains("\"warnings\"") && text(&r).contains("Nope Sans"), "{}", text(&r));
+    let r = call(&h, "set_params", json!({"node": "t", "params": {"font_size": 40}})).await;
+    assert!(!is_err(&r) && !text(&r).contains("warnings"), "only edits that introduce the problem warn: {}", text(&r));
+    let r = call(&h, "set_params", json!({"node": "t", "params": {"font": "Helvetica", "weight": "bold"}})).await;
+    assert!(!is_err(&r) && !text(&r).contains("warnings"), "{}", text(&r));
+}

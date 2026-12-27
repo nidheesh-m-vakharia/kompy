@@ -2,7 +2,7 @@
   "kind": "svg",
   "label": "SVG",
   "category": "Generate",
-  "doc": "An SVG file, rasterized at output resolution so it stays sharp at any size. Centered on Position (pixels from the frame center). SVG text elements are not drawn yet; convert text to outlines.",
+  "doc": "An SVG file, rasterized at output resolution so it stays sharp at any size. Centered on Position (pixels from the frame center). SVG text (including textPath) is drawn with the installed fonts.",
   "source": "svg",
   "params": [
     { "name": "file", "label": "File", "type": "file", "default": "" },

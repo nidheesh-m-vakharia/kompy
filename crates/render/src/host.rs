@@ -186,6 +186,9 @@ impl Renderer {
             Source::Text => {
                 let text = param_str(values, "text").to_string();
                 let family = param_str(values, "font").to_string();
+                let weight = (enum_index(values, "weight", &crate::sources::WEIGHTS) as u16 + 1) * 100;
+                let italic = enum_index(values, "style", &["normal", "italic"]) == 1;
+                let stretch = enum_index(values, "stretch", &crate::sources::STRETCHES) as u16 + 1;
                 let size = param_num(values, "font_size") as f32 * scale;
                 let align = enum_index(values, "align", &["left", "center", "right"]) as i32;
                 let tracking = param_num(values, "tracking") as f32 * scale;
@@ -198,7 +201,7 @@ impl Renderer {
                 let view = [-hw - px, -hh - py, hw - px, hh - py];
                 let huge = size * line_height.max(1.0) * (1 + text.lines().count()) as f32 > 4096.0 || size * text.len() as f32 > 8192.0;
                 let key = hash_of(|h| {
-                    (&text, &family, size.to_bits(), align, tracking.to_bits(), line_height.to_bits()).hash(h);
+                    (&text, &family, weight, italic, stretch, size.to_bits(), align, tracking.to_bits(), line_height.to_bits()).hash(h);
                     if huge {
                         view.map(f32::to_bits).hash(h);
                     }
@@ -207,7 +210,8 @@ impl Renderer {
                     Some((_, t, a)) => (t.clone(), *a),
                     None => {
                         let ts = self.host.text.get_or_insert_with(TextSystem::new);
-                        let raster = ts.rasterize(&text, &family, size, align, tracking, line_height, view);
+                        let face = crate::sources::Face { family: &family, weight, italic, stretch };
+                        let raster = ts.rasterize(&text, face, size, align, tracking, line_height, view);
                         let tex = Arc::new(self.upload(&raster.pixels));
                         self.host.text_cache.push_back((key, tex.clone(), raster.anchor));
                         while self.host.text_cache.len() > 16 {

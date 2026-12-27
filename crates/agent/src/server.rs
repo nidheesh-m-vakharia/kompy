@@ -22,6 +22,8 @@ use crate::{RenderFn, RenderJob};
 
 #[path = "fx_tools.rs"]
 mod fx_tools;
+#[path = "text_tools.rs"]
+mod text_tools;
 #[path = "layout_tools.rs"]
 mod layout_tools;
 #[path = "collab.rs"]
@@ -406,7 +408,7 @@ impl KompyServer {
 
     /// Shares an export manager (e.g. with the app's own export UI).
     pub fn with_exports(session: SharedSession, render: RenderFn, exports: Arc<ExportManager>) -> Self {
-        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() }
+        Self { session, render, exports, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() + Self::text_router() }
     }
 
     pub(crate) fn session(&self) -> &SharedSession {
@@ -423,9 +425,25 @@ impl KompyServer {
             return fail(e);
         }
         let label = cmd.label();
-        let result = self.session.lock().apply(cmd, Actor::Agent(client_name(peer)));
+        let mut s = self.session.lock();
+        let before = unknown_fonts(s.project());
+        let result = s.apply(cmd, Actor::Agent(client_name(peer)));
+        let after = unknown_fonts(s.project());
+        drop(s);
         match result {
-            Ok(r) => ok_json(json!({"ok": true, "edit": label, "revision": r.revision, "created": r.created})),
+            Ok(r) => {
+                let mut out = json!({"ok": true, "edit": label, "revision": r.revision, "created": r.created});
+                // Fonts this edit asked for that are not installed (the renderer falls back silently).
+                let warnings: Vec<String> = after
+                    .iter()
+                    .filter(|w| !before.contains(w))
+                    .map(|(node, font)| format!("{node}: font {font:?} is not installed, so the system sans is used; see list_fonts"))
+                    .collect();
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+                ok_json(out)
+            }
             Err(e) => fail(e.0),
         }
     }
@@ -1099,4 +1117,15 @@ fn merge_json(base: &mut Json, patch: &Json) {
         }
         (b, p) => *b = p.clone(),
     }
+}
+
+/// Text nodes whose font family is not installed, as (node name, family).
+fn unknown_fonts(project: &kompy_core::Project) -> Vec<(String, String)> {
+    project
+        .nodes
+        .values()
+        .filter(|n| n.kind == "text")
+        .filter_map(|n| n.param_at("font", 0.0).and_then(|v| v.as_str().map(String::from)).map(|f| (n.name.clone(), f)))
+        .filter(|(_, f)| !text_tools::font_installed(f))
+        .collect()
 }

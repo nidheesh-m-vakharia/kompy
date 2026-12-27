@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
+use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Stretch, Style, SwashCache, SwashContent, Weight};
 use kompy_core::BezierPath;
 use kompy_media::Pixels;
 
@@ -24,6 +24,69 @@ pub struct TextSystem {
     swash: SwashCache,
 }
 
+/// Which face of a family to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Face<'a> {
+    /// A family name; "" (or sans-serif, system-ui), serif and monospace
+    /// pick the system's generic families.
+    pub family: &'a str,
+    /// 100 (thin) to 900 (black); 400 is regular.
+    pub weight: u16,
+    pub italic: bool,
+    /// 1 (ultra-condensed) to 9 (ultra-expanded); 5 is normal.
+    pub stretch: u16,
+}
+
+impl<'a> Face<'a> {
+    pub fn regular(family: &'a str) -> Self {
+        Self { family, weight: 400, italic: false, stretch: 5 }
+    }
+}
+
+/// Text weight names, in order from 100 to 900 (the text node's enum).
+pub const WEIGHTS: [&str; 9] = ["thin", "extra_light", "light", "regular", "medium", "semibold", "bold", "extra_bold", "black"];
+/// Stretch names, in order from 1 to 9 (the text node's enum).
+pub const STRETCHES: [&str; 9] =
+    ["ultra_condensed", "extra_condensed", "condensed", "semi_condensed", "normal", "semi_expanded", "expanded", "extra_expanded", "ultra_expanded"];
+
+/// Laid-out text measured the way the renderer draws it, in output pixels.
+/// Ink bounds are relative to the anchor (the aligned point on the first
+/// baseline); y grows down.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct TextMetrics {
+    /// Widest line's advance width.
+    pub width: f32,
+    /// Lines times line height.
+    pub height: f32,
+    pub lines: usize,
+    pub ink: [f32; 4],
+}
+
+/// An installed family and its faces.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct FontFamily {
+    pub family: String,
+    pub faces: Vec<FontFace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct FontFace {
+    pub weight: u16,
+    pub style: &'static str,
+    pub stretch: &'static str,
+}
+
+/// Glyph images of one layout: (x, y, w, h, coverage or RGBA, is color),
+/// placed relative to the layout's top left, plus its geometry.
+struct Laid {
+    glyphs: Vec<(i32, i32, u32, u32, Vec<u8>, bool)>,
+    width: f32,
+    lines: usize,
+    baseline: f32,
+    /// The anchor's x: 0, half the width or the width for left/center/right.
+    ax: f32,
+}
+
 impl TextSystem {
     pub fn new() -> Self {
         Self { fonts: FontSystem::new(), swash: SwashCache::new() }
@@ -40,7 +103,7 @@ impl TextSystem {
     pub fn rasterize(
         &mut self,
         text: &str,
-        family: &str,
+        face: Face,
         size: f32,
         align: i32,
         tracking: f32,
@@ -48,46 +111,7 @@ impl TextSystem {
         view: [f32; 4],
     ) -> TextRaster {
         let size = size.max(1.0);
-        let metrics = Metrics::new(size, (size * line_height).max(1.0));
-        let mut buffer = Buffer::new(&mut self.fonts, metrics);
-        let family = match family.trim() {
-            "" | "sans-serif" | "system-ui" => Family::SansSerif,
-            "serif" => Family::Serif,
-            "monospace" => Family::Monospace,
-            name => Family::Name(name),
-        };
-        let attrs = Attrs::new().family(family).letter_spacing(tracking / size);
-        let alignment = match align {
-            1 => Align::Center,
-            2 => Align::Right,
-            _ => Align::Left,
-        };
-        // Measure unwrapped, then lay out again at the widest line's width so
-        // alignment applies across lines.
-        buffer.set_size(None, None);
-        buffer.set_text(text, &attrs, Shaping::Advanced, Some(alignment));
-        buffer.shape_until_scroll(&mut self.fonts, false);
-        let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max).ceil().max(1.0);
-        buffer.set_size(Some(width), None);
-        buffer.shape_until_scroll(&mut self.fonts, false);
-
-        // Collect glyph images and their placement first, to size the texture.
-        let mut glyphs: Vec<(i32, i32, u32, u32, Vec<u8>, bool)> = Vec::new();
-        let mut first_baseline = None;
-        for run in buffer.layout_runs() {
-            first_baseline.get_or_insert(run.line_y);
-            for g in run.glyphs {
-                let phys = g.physical((0.0, run.line_y), 1.0);
-                if let Some(img) = self.swash.get_image(&mut self.fonts, phys.cache_key).as_ref() {
-                    let p = img.placement;
-                    if p.width == 0 || p.height == 0 {
-                        continue;
-                    }
-                    let color = matches!(img.content, SwashContent::Color);
-                    glyphs.push((phys.x + p.left, phys.y - p.top, p.width, p.height, img.data.clone(), color));
-                }
-            }
-        }
+        let Laid { glyphs, width, baseline, ax, .. } = self.lay_out(text, face, size, align, tracking, line_height);
         let pad = 2;
         let (mut x0, mut y0, mut x1, mut y1) = (0i32, 0i32, width as i32, (size * line_height) as i32);
         for (x, y, w, h, _, _) in &glyphs {
@@ -96,12 +120,6 @@ impl TextSystem {
             x1 = x1.max(x + *w as i32);
             y1 = y1.max(y + *h as i32);
         }
-        let baseline = first_baseline.unwrap_or(size);
-        let ax = match align {
-            1 => width / 2.0,
-            2 => width,
-            _ => 0.0,
-        };
         if x1 - x0 + 2 * pad > MAX_TEXTURE || y1 - y0 + 2 * pad > MAX_TEXTURE {
             // Larger than a texture: keep only the part inside the frame.
             x0 = x0.max((ax + view[0]).floor() as i32);
@@ -136,6 +154,140 @@ impl TextSystem {
         }
         TextRaster { pixels, anchor: [ax - x0 as f32 + pad as f32, baseline - y0 as f32 + pad as f32] }
     }
+
+    /// Lays `text` out and collects its glyph images (shared by rasterize
+    /// and measure, so measurements match what is drawn).
+    fn lay_out(&mut self, text: &str, face: Face, size: f32, align: i32, tracking: f32, line_height: f32) -> Laid {
+        let metrics = Metrics::new(size, (size * line_height).max(1.0));
+        let mut buffer = Buffer::new(&mut self.fonts, metrics);
+        let family = match face.family.trim() {
+            "" | "sans-serif" | "system-ui" => Family::SansSerif,
+            "serif" => Family::Serif,
+            "monospace" => Family::Monospace,
+            name => Family::Name(name),
+        };
+        let stretch = [
+            Stretch::UltraCondensed,
+            Stretch::ExtraCondensed,
+            Stretch::Condensed,
+            Stretch::SemiCondensed,
+            Stretch::Normal,
+            Stretch::SemiExpanded,
+            Stretch::Expanded,
+            Stretch::ExtraExpanded,
+            Stretch::UltraExpanded,
+        ][(face.stretch.clamp(1, 9) - 1) as usize];
+        let attrs = Attrs::new()
+            .family(family)
+            .weight(Weight(face.weight.clamp(1, 1000)))
+            .style(if face.italic { Style::Italic } else { Style::Normal })
+            .stretch(stretch)
+            .letter_spacing(tracking / size);
+        let alignment = match align {
+            1 => Align::Center,
+            2 => Align::Right,
+            _ => Align::Left,
+        };
+        // Measure unwrapped, then lay out again at the widest line's width so
+        // alignment applies across lines.
+        buffer.set_size(None, None);
+        buffer.set_text(text, &attrs, Shaping::Advanced, Some(alignment));
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let width = buffer.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max).ceil().max(1.0);
+        buffer.set_size(Some(width), None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+
+        let mut glyphs = Vec::new();
+        let (mut first_baseline, mut lines) = (None, 0);
+        for run in buffer.layout_runs() {
+            lines += 1;
+            first_baseline.get_or_insert(run.line_y);
+            for g in run.glyphs {
+                let phys = g.physical((0.0, run.line_y), 1.0);
+                if let Some(img) = self.swash.get_image(&mut self.fonts, phys.cache_key).as_ref() {
+                    let p = img.placement;
+                    if p.width == 0 || p.height == 0 {
+                        continue;
+                    }
+                    let color = matches!(img.content, SwashContent::Color);
+                    glyphs.push((phys.x + p.left, phys.y - p.top, p.width, p.height, img.data.clone(), color));
+                }
+            }
+        }
+        let ax = match align {
+            1 => width / 2.0,
+            2 => width,
+            _ => 0.0,
+        };
+        Laid { glyphs, width, lines, baseline: first_baseline.unwrap_or(size), ax }
+    }
+
+    /// Measures `text` exactly as `rasterize` would lay it out.
+    pub fn measure(&mut self, text: &str, face: Face, size: f32, align: i32, tracking: f32, line_height: f32) -> TextMetrics {
+        let size = size.max(1.0);
+        let l = self.lay_out(text, face, size, align, tracking, line_height);
+        let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for (x, y, w, h, _, _) in &l.glyphs {
+            ink = [ink[0].min(*x as f32), ink[1].min(*y as f32), ink[2].max((*x + *w as i32) as f32), ink[3].max((*y + *h as i32) as f32)];
+        }
+        if l.glyphs.is_empty() {
+            ink = [0.0; 4];
+        } else {
+            ink = [ink[0] - l.ax, ink[1] - l.baseline, ink[2] - l.ax, ink[3] - l.baseline];
+        }
+        TextMetrics { width: l.width, height: l.lines.max(1) as f32 * size * line_height, lines: l.lines, ink }
+    }
+
+    /// Installed families and their faces, sorted by name. `query` keeps the
+    /// families whose name contains it (case-insensitive).
+    pub fn families(&mut self, query: &str) -> Vec<FontFamily> {
+        let q = query.to_lowercase();
+        let mut by_name: std::collections::BTreeMap<String, std::collections::BTreeSet<FontFace>> = Default::default();
+        for f in self.fonts.db().faces() {
+            let Some((name, _)) = f.families.first() else { continue };
+            if name.starts_with('.') || !name.to_lowercase().contains(&q) {
+                continue;
+            }
+            let style = match f.style {
+                cosmic_text::fontdb::Style::Normal => "normal",
+                cosmic_text::fontdb::Style::Italic => "italic",
+                cosmic_text::fontdb::Style::Oblique => "oblique",
+            };
+            let stretch = STRETCHES[(f.stretch.to_number().clamp(1, 9) - 1) as usize];
+            by_name.entry(name.clone()).or_default().insert(FontFace { weight: f.weight.0, style, stretch });
+        }
+        by_name.into_iter().map(|(family, faces)| FontFamily { family, faces: faces.into_iter().collect() }).collect()
+    }
+
+    /// Whether `family` names an installed family (or a generic one).
+    pub fn has_family(&mut self, family: &str) -> bool {
+        let f = family.trim();
+        matches!(f, "" | "sans-serif" | "system-ui" | "serif" | "monospace")
+            || self.fonts.db().faces().any(|face| face.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(f)))
+    }
+}
+
+/// A process-wide text system for measuring and font queries (agent tools),
+/// loaded on first use. The renderer keeps its own.
+pub fn with_text_system<R>(f: impl FnOnce(&mut TextSystem) -> R) -> R {
+    static SHARED: std::sync::LazyLock<std::sync::Mutex<TextSystem>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(TextSystem::new()));
+    f(&mut SHARED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Font resolver for SVG `<text>`: the system fonts, loaded when an SVG first
+/// needs one.
+fn svg_fonts() -> &'static resvg::usvg::FontdbResolver {
+    static FONTS: std::sync::LazyLock<resvg::usvg::FontdbResolver> = std::sync::LazyLock::new(resvg::usvg::FontdbResolver::system);
+    &FONTS
+}
+
+fn svg_resolvers() -> resvg::usvg::Resolvers<'static> {
+    resvg::usvg::Resolvers { font: svg_fonts(), ..Default::default() }
+}
+
+fn svg_options(resources: Option<&Path>) -> resvg::usvg::Options {
+    // SVGs without a font-family get the system sans, like text nodes.
+    resvg::usvg::Options { resources_dir: resources.map(|p| p.to_path_buf()), font_family: "Helvetica".into(), ..Default::default() }
 }
 
 impl Default for TextSystem {
@@ -156,11 +308,9 @@ pub enum SvgFit {
 /// occupy in the output, so vectors stay crisp at any scale.
 pub fn rasterize_svg(path: &Path, frame: (u32, u32), fit: SvgFit, user_scale: f32, render_scale: f32) -> Result<Pixels> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let opt = resvg::usvg::Options { resources_dir: path.parent().map(|p| p.to_path_buf()), ..Default::default() };
-    // Default resolvers: linked images load; <text> elements need a font
-    // resolver and are not drawn yet (convert text to paths when exporting).
-    let resolvers = resvg::usvg::Resolvers::default();
-    let tree = resvg::usvg::Tree::from_data(&data, &opt, &resolvers).with_context(|| format!("parsing SVG {}", path.display()))?;
+    let opt = svg_options(path.parent());
+    // Linked images load; <text> is drawn with the system fonts.
+    let tree = resvg::usvg::Tree::from_data(&data, &opt, &svg_resolvers()).with_context(|| format!("parsing SVG {}", path.display()))?;
     let size = tree.size();
     let (sw, sh) = (size.width().max(1e-3), size.height().max(1e-3));
     let (fw, fh) = (frame.0 as f32, frame.1 as f32);
@@ -185,8 +335,8 @@ pub fn rasterize_svg(path: &Path, frame: (u32, u32), fit: SvgFit, user_scale: f3
 /// Rasterizes SVG text at `k` output pixels per SVG pixel (straight sRGB).
 /// Returns the pixels and the SVG's own size in pixels.
 pub fn rasterize_svg_text(svg: &str, resources: Option<&Path>, k: f32) -> Result<(Pixels, (f32, f32))> {
-    let opt = resvg::usvg::Options { resources_dir: resources.map(|p| p.to_path_buf()), ..Default::default() };
-    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt, &resvg::usvg::Resolvers::default()).context("parsing SVG")?;
+    let opt = svg_options(resources);
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt, &svg_resolvers()).context("parsing SVG")?;
     let size = tree.size();
     let (sw, sh) = (size.width().max(1e-3), size.height().max(1e-3));
     let k = k.max(1e-3).min(8192.0 / sw.max(sh));

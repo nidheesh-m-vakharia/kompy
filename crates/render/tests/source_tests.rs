@@ -331,3 +331,87 @@ fn image_sequence_steps_through_files() {
     let e = t.r.render(&RenderRequest { project: t.s.project(), dir: Some(dir.path()), node: "q", frame: 5, scale: 1.0 }).err().unwrap();
     assert!(format!("{e:#}").contains("shot.0006.png"), "{e:#}");
 }
+
+mod text_faces {
+    use kompy_render::sources::{Face, TextSystem, rasterize_svg_text};
+
+    const VIEW: [f32; 4] = [-1e7, -1e7, 2e7, 2e7];
+
+    fn ink(px: &kompy_media::Pixels) -> (f32, [u32; 4]) {
+        let (mut sum, mut b) = (0.0, [u32::MAX, u32::MAX, 0, 0]);
+        for y in 0..px.height {
+            for x in 0..px.width {
+                let a = px.pixel(x, y)[3];
+                if a > 0.0 {
+                    sum += a;
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+                }
+            }
+        }
+        (sum, b)
+    }
+
+    #[test]
+    fn bold_is_heavier_than_regular() {
+        let mut ts = TextSystem::new();
+        let regular = ts.rasterize("Weight", Face::regular("Helvetica"), 80.0, 0, 0.0, 1.2, VIEW);
+        let bold = ts.rasterize("Weight", Face { weight: 700, ..Face::regular("Helvetica") }, 80.0, 0, 0.0, 1.2, VIEW);
+        let (r, b) = (ink(&regular.pixels).0, ink(&bold.pixels).0);
+        assert!(b > r * 1.15, "bold ink {b} vs regular {r}");
+    }
+
+    #[test]
+    fn measure_matches_the_rendered_glyphs() {
+        let mut ts = TextSystem::new();
+        for (text, align) in [("Snacking, reimagined.", 1), ("Two\nlines here", 0), ("Right", 2)] {
+            let face = Face { weight: 600, ..Face::regular("Helvetica") };
+            let m = ts.measure(text, face, 64.0, align, 2.0, 1.2);
+            let r = ts.rasterize(text, face, 64.0, align, 2.0, 1.2, VIEW);
+            let (_, b) = ink(&r.pixels);
+            let rendered = [b[0] as f32 - r.anchor[0], b[1] as f32 - r.anchor[1], b[2] as f32 - r.anchor[0], b[3] as f32 - r.anchor[1]];
+            for i in 0..4 {
+                assert!((m.ink[i] - rendered[i]).abs() <= 1.0, "{text:?} ink {:?} vs rendered {:?}", m.ink, rendered);
+            }
+            assert_eq!(m.lines, text.lines().count());
+            assert!(m.width >= m.ink[2] - m.ink[0] - 1.0);
+        }
+    }
+
+    #[test]
+    fn fonts_are_listed_and_checked() {
+        let mut ts = TextSystem::new();
+        let helv = ts.families("helvetica");
+        assert!(helv.iter().any(|f| f.family == "Helvetica" && f.faces.iter().any(|x| x.weight >= 700)), "{helv:?}");
+        assert!(ts.has_family("helvetica") && ts.has_family("") && !ts.has_family("Definitely Not A Font"));
+    }
+
+    #[test]
+    fn svg_text_and_text_paths_draw() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">
+            <defs><path id="arc" d="M20 80 A80 80 0 0 1 180 80"/></defs>
+            <text x="100" y="40" text-anchor="middle" font-family="Helvetica" font-weight="bold" font-size="28">BANANA</text>
+            <text font-family="Helvetica" font-size="14"><textPath href="#arc">THE ORIGINAL SNACK</textPath></text>
+        </svg>"##;
+        let (px, _) = rasterize_svg_text(svg, None, 2.0).unwrap();
+        let (sum, b) = ink(&px);
+        assert!(sum > 500.0, "text drew ({sum} coverage)");
+        assert!(b[1] < 60 && b[3] > 140, "both the title and the arc text drew: {b:?}");
+    }
+}
+
+#[test]
+fn text_node_weight_and_style_params_render() {
+    let mut t = setup(400, 120);
+    let base = |extra: Vec<(&'static str, Value)>| {
+        let mut p = vec![("text", Value::String("Banana".into())), ("font", Value::String("Helvetica".into())), ("font_size", Value::Number(72.0))];
+        p.extend(extra);
+        p
+    };
+    t.add("text", "regular", base(vec![]), &[]);
+    t.add("text", "bold", base(vec![("weight", Value::String("bold".into()))]), &[]);
+    t.add("text", "italic", base(vec![("style", Value::String("italic".into()))]), &[]);
+    let cov = |px: &Pixels| px.data.chunks_exact(4).map(|c| c[3]).sum::<f32>();
+    let (r, b) = (t.render("regular"), t.render("bold"));
+    assert!(cov(&b) > cov(&r) * 1.15, "bold {} vs regular {}", cov(&b), cov(&r));
+    assert_ne!(t.render("italic").data, r.data, "italic draws a different face");
+}

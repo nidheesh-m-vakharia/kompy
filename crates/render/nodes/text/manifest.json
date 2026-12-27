@@ -7,6 +7,9 @@
   "params": [
     { "name": "text", "label": "Text", "type": "string", "default": "Text" },
     { "name": "font", "label": "Font", "type": "string", "default": "", "doc": "Font family name; empty for the system sans-serif. Also accepts serif and monospace." },
+    { "name": "weight", "label": "Weight", "type": "enum", "options": ["thin", "extra_light", "light", "regular", "medium", "semibold", "bold", "extra_bold", "black"], "default": "regular", "doc": "100 (thin) to 900 (black); the nearest face the family has is used." },
+    { "name": "style", "label": "Style", "type": "enum", "options": ["normal", "italic"], "default": "normal" },
+    { "name": "stretch", "label": "Width", "type": "enum", "options": ["ultra_condensed", "extra_condensed", "condensed", "semi_condensed", "normal", "semi_expanded", "expanded", "extra_expanded", "ultra_expanded"], "default": "normal", "doc": "Condensed or expanded faces, when the family has them." },
     { "name": "font_size", "label": "Size", "type": "float", "min": 1, "max": 20000, "default": 120 },
     { "name": "color", "label": "Color", "type": "color", "default": [1, 1, 1, 1] },
     { "name": "position", "label": "Position", "type": "point", "default": [0, 0] },

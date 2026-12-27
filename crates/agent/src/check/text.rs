@@ -36,7 +36,14 @@ fn layout(ts: &mut TextSystem, n: &Node, frame: f64) -> (Layout, f64) {
         Some("right") => 2,
         _ => 0,
     };
-    let r = ts.rasterize(&text, &font, size as f32, align, num("tracking", 0.0) as f32, num("line_height", 1.2) as f32, UNBOUNDED_VIEW);
+    let pick = |name: &str, options: &[&str], d: usize| v(name).as_ref().and_then(Value::as_str).and_then(|s| options.iter().position(|o| *o == s)).unwrap_or(d);
+    let face = kompy_render::sources::Face {
+        family: &font,
+        weight: (pick("weight", &kompy_render::sources::WEIGHTS, 3) as u16 + 1) * 100,
+        italic: pick("style", &["normal", "italic"], 0) == 1,
+        stretch: pick("stretch", &kompy_render::sources::STRETCHES, 4) as u16 + 1,
+    };
+    let r = ts.rasterize(&text, face, size as f32, align, num("tracking", 0.0) as f32, num("line_height", 1.2) as f32, UNBOUNDED_VIEW);
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for y in 0..r.pixels.height {
         for x in 0..r.pixels.width {

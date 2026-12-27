@@ -246,7 +246,7 @@ pub fn contact_sheet(render: &RenderFn, project: Arc<Project>, dir: Option<PathB
             }
         }
         let label = format!("{}  f{}", timecode(&project, *frame), frame);
-        let raster = text.rasterize(&label, "monospace", 14.0, 0, 0.0, 1.2, [-1.0e7, -1.0e7, 2.0e7, 2.0e7]);
+        let raster = text.rasterize(&label, kompy_render::sources::Face::regular("monospace"), 14.0, 0, 0.0, 1.2, [-1.0e7, -1.0e7, 2.0e7, 2.0e7]);
         let (lx, ly) = (cx + 2, cy + th + 3);
         for y in 0..raster.pixels.height {
             for x in 0..raster.pixels.width {
