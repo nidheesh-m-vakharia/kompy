@@ -5,7 +5,7 @@ use gpui::{
     Bounds, Context, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollWheelEvent,
     Window, canvas, div, point, prelude::*, px, size,
 };
-use kompy_core::{Command, Node, NodeKindSpec};
+use kompy_core::{Command, Node, NodeId, NodeKindSpec, Project};
 
 use gpui_component::menu::ContextMenuExt as _;
 
@@ -13,22 +13,64 @@ use crate::actions::*;
 use crate::theme::{self, HEADER_H, NODE_W, PORT_ROW};
 use crate::workspace::{Drag, Workspace};
 
-pub fn node_height(spec: Option<&NodeKindSpec>) -> f32 {
-    let rows = spec.map_or(0, |s| s.inputs.len()).max(1);
-    HEADER_H + rows as f32 * PORT_ROW + 6.0
+/// A node card's size and where its input ports sit, in world units.
+pub struct Card {
+    pub w: f32,
+    pub h: f32,
+    /// Y of each input row's port, from the card's top (one per `port_rows`).
+    pub port_y: Vec<f32>,
+}
+
+pub fn card(spec: Option<&NodeKindSpec>, n: &Node, project: &Project) -> Card {
+    let rows = spec.map(|s| port_rows(s, n, project)).unwrap_or_default();
+    if let Some(c) = crate::stack_cards::card(n, rows.len()) {
+        return c;
+    }
+    let port_y = (0..rows.len()).map(|i| HEADER_H + (i as f32 + 0.5) * PORT_ROW).collect();
+    Card { w: NODE_W, h: HEADER_H + rows.len().max(1) as f32 * PORT_ROW + 6.0, port_y }
+}
+
+/// One input row on a node card.
+pub struct PortRow {
+    /// What a connection dropped here connects to (a variadic port's bare
+    /// name appends a new layer).
+    pub port: String,
+    pub label: String,
+    pub ty: kompy_core::PortType,
+    pub link: Option<NodeId>,
+}
+
+/// A node's input rows: fixed ports as declared; a variadic port shows each
+/// connected index (labeled with what feeds it) and one free row to add more.
+pub fn port_rows(spec: &NodeKindSpec, n: &Node, project: &Project) -> Vec<PortRow> {
+    let mut rows = Vec::new();
+    for p in &spec.inputs {
+        if !p.variadic {
+            rows.push(PortRow { port: p.name.clone(), label: p.label.clone(), ty: p.ty, link: n.inputs.get(&p.name).map(|l| l.node.clone()) });
+            continue;
+        }
+        let prefix = format!("{}.", p.name);
+        for port in spec.ports(&n.inputs).into_iter().filter(|k| k.starts_with(&prefix)) {
+            let link = n.inputs[&port].node.clone();
+            let label = project.nodes.get(&link).map_or_else(|| port.clone(), |src| src.name.clone());
+            rows.push(PortRow { port, label, ty: p.ty, link: Some(link) });
+        }
+        rows.push(PortRow { port: p.name.clone(), label: format!("+ {}", p.label), ty: p.ty, link: None });
+    }
+    rows
 }
 
 /// Canvas-relative screen position of a world point.
-fn to_screen(ws: &Workspace, p: [f32; 2]) -> Point<f32> {
+pub fn to_screen(ws: &Workspace, p: [f32; 2]) -> Point<f32> {
     point(ws.pan.x + p[0] * ws.zoom, ws.pan.y + p[1] * ws.zoom)
 }
 
-fn input_port_pos(ws: &Workspace, n: &Node, index: usize) -> Point<f32> {
-    to_screen(ws, [n.position[0], n.position[1] + HEADER_H + (index as f32 + 0.5) * PORT_ROW])
+fn input_port_pos(ws: &Workspace, n: &Node, card: &Card, index: usize) -> Point<f32> {
+    to_screen(ws, [n.position[0], n.position[1] + card.port_y.get(index).copied().unwrap_or(HEADER_H / 2.0)])
 }
 
-fn output_port_pos(ws: &Workspace, n: &Node) -> Point<f32> {
-    to_screen(ws, [n.position[0] + NODE_W, n.position[1] + HEADER_H / 2.0])
+fn output_port_pos(ws: &Workspace, n: &Node, card: &Card) -> Point<f32> {
+    to_screen(ws, [n.position[0] + card.w, n.position[1] + HEADER_H / 2.0])
 }
 
 pub fn zoom_at(ws: &mut Workspace, factor: f32, mouse: Point<Pixels>) {
@@ -51,8 +93,9 @@ fn fit_all(ws: &mut Workspace) {
     for n in ws.project.nodes.values() {
         x0 = x0.min(n.position[0]);
         y0 = y0.min(n.position[1]);
-        x1 = x1.max(n.position[0] + NODE_W);
-        y1 = y1.max(n.position[1] + node_height(catalog.get(&n.kind)));
+        let c = card(catalog.get(&n.kind), n, &ws.project);
+        x1 = x1.max(n.position[0] + c.w);
+        y1 = y1.max(n.position[1] + c.h);
     }
     let margin = 60.0;
     ws.zoom = ((w - margin * 2.0) / (x1 - x0)).min((h - margin * 2.0) / (y1 - y0)).clamp(0.1, 1.5);
@@ -76,7 +119,8 @@ pub fn finish_marquee(ws: &mut Workspace, start: Point<Pixels>, now: Point<Pixel
         .values()
         .filter(|n| {
             let p = to_screen(ws, n.position);
-            let q = to_screen(ws, [n.position[0] + NODE_W, n.position[1] + node_height(catalog.get(&n.kind))]);
+            let c = card(catalog.get(&n.kind), n, &ws.project);
+            let q = to_screen(ws, [n.position[0] + c.w, n.position[1] + c.h]);
             p.x < b.x && q.x > a.x && p.y < b.y && q.y > a.y
         })
         .map(|n| n.id.clone())
@@ -112,13 +156,15 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
     let (cw, ch) = (f32::from(b.size.width), f32::from(b.size.height));
 
     // Wires (and the in-progress connection / marquee), painted beneath nodes.
+    let cards: std::collections::HashMap<&str, Card> =
+        ws.project.nodes.values().map(|n| (n.id.as_str(), card(catalog.get(&n.kind), n, &ws.project))).collect();
     let mut wires: Vec<(Point<f32>, Point<f32>, bool)> = Vec::new();
     for n in ws.project.nodes.values() {
         let Some(spec) = catalog.get(&n.kind) else { continue };
-        for (i, port) in spec.inputs.iter().enumerate() {
-            if let Some(src) = n.inputs.get(&port.name).and_then(|l| ws.project.nodes.get(&l.node)) {
+        for (i, row) in port_rows(spec, n, &ws.project).iter().enumerate() {
+            if let Some(src) = row.link.as_ref().and_then(|l| ws.project.nodes.get(l)) {
                 let selected = ws.selection.contains(&n.id) || ws.selection.contains(&src.id);
-                let (a, c) = (output_port_pos(ws, src), input_port_pos(ws, n, i));
+                let (a, c) = (output_port_pos(ws, src, &cards[src.id.as_str()]), input_port_pos(ws, n, &cards[n.id.as_str()], i));
                 // Cull wires whose bounding box misses the canvas.
                 let (x0, x1) = (a.x.min(c.x) - 80.0, a.x.max(c.x) + 80.0);
                 let (y0, y1) = (a.y.min(c.y), a.y.max(c.y));
@@ -131,7 +177,7 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
     }
     let pending = match &ws.drag {
         Drag::Connect { from, mouse } => ws.project.nodes.get(from).map(|n| {
-            (output_port_pos(ws, n), point(f32::from(mouse.x - b.origin.x), f32::from(mouse.y - b.origin.y)))
+            (output_port_pos(ws, n, &cards[n.id.as_str()]), point(f32::from(mouse.x - b.origin.x), f32::from(mouse.y - b.origin.y)))
         }),
         _ => None,
     };
@@ -190,12 +236,12 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
     let mut nodes = Vec::new();
     for n in ws.project.nodes.values() {
         let spec = catalog.get(&n.kind);
-        let h = node_height(spec);
+        let c = &cards[n.id.as_str()];
         let p = to_screen(ws, n.position);
-        if p.x > cw || p.y > ch || p.x + NODE_W * zoom < 0.0 || p.y + h * zoom < 0.0 {
+        if p.x > cw || p.y > ch || p.x + c.w * zoom < 0.0 || p.y + c.h * zoom < 0.0 {
             continue;
         }
-        nodes.push(node_view(ws, n, spec, p, h, cx));
+        nodes.push(node_view(ws, n, spec, p, c, cx));
     }
 
     div()
@@ -244,8 +290,45 @@ pub fn render(ws: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspa
         }))
 }
 
+/// An input port dot with its wiring gestures: dragging off a connected
+/// input detaches the wire and carries it; dropping a wire connects here.
+pub fn port_dot(node: &str, port: PortRow, i: usize, size: f32, z: f32, cx: &mut Context<Workspace>) -> gpui::Stateful<gpui::Div> {
+    let connected = port.link.clone();
+    let (down_node, down_port) = (node.to_string(), port.port.clone());
+    let (up_node, up_port) = (node.to_string(), port.port.clone());
+    div()
+        .id(gpui::SharedString::from(format!("in-{node}-{}-{i}", port.port)))
+        .flex_none()
+        .size(px(size * z))
+        // Scene ports are square, image ports round.
+        .when(port.ty == kompy_core::PortType::Scene, |d| d.rounded(px(2.0 * z)))
+        .when(port.ty == kompy_core::PortType::Image, |d| d.rounded_full())
+        .border(px(1.5 * z))
+        .border_color(if connected.is_some() { theme::gray(11) } else { theme::gray(8) })
+        .bg(if connected.is_some() { theme::gray(11) } else { theme::gray(2) })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(from) = connected.clone() {
+                    ws.apply(Command::Disconnect { node: down_node.clone(), port: down_port.clone() }, None, cx);
+                    ws.drag = Drag::Connect { from, mouse: ev.position };
+                }
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |ws, _, _, cx| {
+                if let Drag::Connect { from, .. } = std::mem::take(&mut ws.drag) {
+                    cx.stop_propagation();
+                    ws.apply(Command::Connect { from, to: up_node.clone(), port: up_port.clone() }, None, cx);
+                }
+            }),
+        )
+}
+
 /// Press on a node: select it (shift toggles) and start moving the selection.
-fn press_node(ws: &mut Workspace, id: &str, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Workspace>) {
+pub fn press_node(ws: &mut Workspace, id: &str, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Workspace>) {
     cx.stop_propagation();
     window.focus(&ws.focus, cx);
     ws.edit = None;
@@ -268,9 +351,10 @@ fn node_view(
     n: &Node,
     spec: Option<&NodeKindSpec>,
     p: Point<f32>,
-    h: f32,
+    card: &Card,
     cx: &mut Context<Workspace>,
 ) -> gpui::AnyElement {
+    let (w, h) = (card.w, card.h);
     let z = ws.zoom;
     let selected = ws.selection.contains(&n.id);
     let agent = ws.session.lock().last_actor_of(&n.id).is_some_and(|a| a.is_agent());
@@ -288,7 +372,7 @@ fn node_view(
             .absolute()
             .left(px(p.x))
             .top(px(p.y))
-            .w(px(NODE_W * z))
+            .w(px(w * z))
             .h(px(h * z))
             .rounded(px(8.0 * z))
             .bg(theme::gray(3))
@@ -300,58 +384,28 @@ fn node_view(
             .into_any_element();
     }
 
+    let timeline_card = crate::stack_cards::is_timeline(&n.kind);
     let mut ports = Vec::new();
     if let Some(spec) = spec {
-        for (i, port) in spec.inputs.iter().enumerate() {
-            let node_id = n.id.clone();
-            let port_name = port.name.clone();
-            let connected = n.inputs.get(&port.name).map(|l| l.node.clone());
-            ports.push(
-                div()
-                    .id(gpui::SharedString::from(format!("in-{}-{}", n.id, port.name)))
-                    .absolute()
-                    .left(px(-6.0 * z))
-                    .top(px((HEADER_H + i as f32 * PORT_ROW) * z))
-                    .h(px(PORT_ROW * z))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0 * z))
-                    .child(
-                        div()
-                            .size(px(12.0 * z))
-                            // Scene ports are square, image ports round.
-                            .when(port.ty == kompy_core::PortType::Scene, |d| d.rounded(px(2.0 * z)))
-                            .when(port.ty == kompy_core::PortType::Image, |d| d.rounded_full())
-                            .border(px(1.5 * z))
-                            .border_color(if connected.is_some() { theme::gray(11) } else { theme::gray(8) })
-                            .bg(if connected.is_some() { theme::gray(11) } else { theme::gray(2) }),
-                    )
-                    .when(show_text, |d| d.child(div().text_color(theme::muted()).child(port.label.clone())))
-                    // Dragging off a connected input detaches the wire and carries it.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let node_id = node_id.clone();
-                            let port_name = port_name.clone();
-                            move |ws, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(from) = connected.clone() {
-                                    ws.apply(Command::Disconnect { node: node_id.clone(), port: port_name.clone() }, None, cx);
-                                    ws.drag = Drag::Connect { from, mouse: ev.position };
-                                }
-                            }
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |ws, _, _, cx| {
-                            if let Drag::Connect { from, .. } = std::mem::take(&mut ws.drag) {
-                                cx.stop_propagation();
-                                ws.apply(Command::Connect { from, to: node_id.clone(), port: port_name.clone() }, None, cx);
-                            }
-                        }),
-                    ),
-            );
+        if timeline_card {
+            ports = crate::stack_cards::body(ws, n, spec, card, cx);
+        } else {
+            for (i, port) in port_rows(spec, n, &ws.project).into_iter().enumerate() {
+                let label = port.label.clone();
+                ports.push(
+                    div()
+                        .absolute()
+                        .left(px(-6.0 * z))
+                        .top(px((HEADER_H + i as f32 * PORT_ROW) * z))
+                        .h(px(PORT_ROW * z))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0 * z))
+                        .child(port_dot(&n.id, port, i, 12.0, z, cx))
+                        .when(show_text, |d| d.child(div().text_color(theme::muted()).child(label)))
+                        .into_any_element(),
+                );
+            }
         }
     }
 
@@ -362,7 +416,7 @@ fn node_view(
         .absolute()
         .left(px(p.x))
         .top(px(p.y))
-        .w(px(NODE_W * z))
+        .w(px(w * z))
         .h(px(h * z))
         .rounded(px(8.0 * z))
         .bg(theme::gray(3))
@@ -379,13 +433,15 @@ fn node_view(
                 .items_center()
                 .gap(px(7.0 * z))
                 .rounded_t(px(7.0 * z))
-                .border_b_1()
-                .border_color(theme::gray(5))
+                .when(!timeline_card, |d| d.border_b_1().border_color(theme::gray(5)))
                 .cursor_grab()
                 .child(theme::icon(icon_name, 14.0 * z, theme::gray(11)))
                 .when(show_text, |d| {
                     d.child(div().flex_1().overflow_hidden().whitespace_nowrap().font_weight(gpui::FontWeight::MEDIUM).child(n.name.clone()))
                         .when(agent, |d| d.child(theme::icon("stars", 13.0 * z, theme::gray(12))))
+                        .when_some(crate::stack_cards::header_note(ws, n), |d, note| {
+                            d.child(div().flex_none().text_size(px(10.0 * z)).text_color(theme::gray(9)).font_family("Menlo").child(note))
+                        })
                 })
                 .when(!show_text, |d| d.child(div().flex_1()))
                 .on_mouse_down(
@@ -394,7 +450,7 @@ fn node_view(
                 ),
         )
         .children(ports)
-        .when(show_text && spec.is_none_or(|s| s.inputs.is_empty()), |d| {
+        .when(show_text && !timeline_card && spec.is_none_or(|s| s.inputs.is_empty()), |d| {
             d.child(
                 div()
                     .absolute()

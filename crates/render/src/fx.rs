@@ -340,6 +340,7 @@ pub fn parse(stem: &str, source: &str, origin: Origin, path: Option<PathBuf>, la
                     label: t.get(1).map(|l| unquote(l)).unwrap_or_else(|| name.clone()),
                     doc: String::new(),
                     ty: Default::default(),
+                    variadic: false,
                 }),
                 _ => errors.push(FxError { line: lineno, message: "write @input <name> \"Label\"".into() }),
             }
@@ -362,7 +363,7 @@ pub fn parse(stem: &str, source: &str, origin: Origin, path: Option<PathBuf>, la
     while inputs.len() < n {
         let name = defaults[inputs.len()].to_string();
         let label = if name == "source" { "Source".to_string() } else { format!("Input {}", inputs.len()) };
-        inputs.push(PortSpec { name, label, doc: String::new(), ty: Default::default() });
+        inputs.push(PortSpec { name, label, doc: String::new(), ty: Default::default(), variadic: false });
     }
     match lang {
         Lang::Glsl if !source.contains("mainImage") => {

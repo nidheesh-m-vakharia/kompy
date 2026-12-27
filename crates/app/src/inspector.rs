@@ -463,10 +463,25 @@ fn node_panel(ws: &mut Workspace, id: &str, window: &mut Window, cx: &mut Contex
     }
     if !spec.inputs.is_empty() {
         body.push(heading("Inputs"));
+        // Fixed ports by label; a variadic port's layers as "Layers 1", "Layers 2"...
+        let mut listed: Vec<(String, String)> = Vec::new();
         for port in &spec.inputs {
-            let src = n.inputs.get(&port.name).and_then(|l| ws.project.nodes.get(&l.node)).map(|s| s.name.clone());
+            let label = if port.label.is_empty() { port.name.clone() } else { port.label.clone() };
+            if port.variadic {
+                let prefix = format!("{}.", port.name);
+                let layers: Vec<String> = spec.ports(&n.inputs).into_iter().filter(|k| k.starts_with(&prefix)).collect();
+                if layers.is_empty() {
+                    listed.push((label.clone(), port.name.clone()));
+                }
+                listed.extend(layers.into_iter().enumerate().map(|(i, k)| (format!("{label} {}", i + 1), k)));
+            } else {
+                listed.push((label, port.name.clone()));
+            }
+        }
+        for (label, port) in listed {
+            let src = n.inputs.get(&port).and_then(|l| ws.project.nodes.get(&l.node)).map(|s| s.name.clone());
             body.push(
-                row(if port.label.is_empty() { port.name.clone() } else { port.label.clone() })
+                row(label)
                     .child(
                         div()
                             .flex()

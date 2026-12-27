@@ -11,7 +11,7 @@ fn catalog() -> Arc<Catalog> {
         default: Value::Number(d),
         doc: String::new(),
     };
-    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new(), ty: Default::default() };
+    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new(), ty: Default::default(), variadic: false };
     Arc::new(Catalog::new([
         NodeKindSpec {
             kind: "solid".into(),
@@ -444,4 +444,61 @@ fn expressions_survive_key_edits_round_trip_and_undo() {
     assert!(e.0.contains("empty"), "{e}");
     let e = s.apply(Command::ClearExpression { node: "c".into(), param: "color".into() }, Actor::User).unwrap_err();
     assert!(e.0.contains("has no expression"), "{e}");
+}
+
+#[test]
+fn variadic_ports_append_and_validate() {
+    let layers = PortSpec { name: "layers".into(), label: "Layers".into(), doc: String::new(), ty: Default::default(), variadic: true };
+    let spec = NodeKindSpec {
+        kind: "stack".into(),
+        label: "Stack".into(),
+        category: "Timeline".into(),
+        doc: String::new(),
+        inputs: vec![layers],
+        params: vec![],
+        output: Default::default(),
+    };
+    assert!(spec.input("layers.12").is_some());
+    assert!(spec.input("layers.x").is_none() && spec.input("layers.").is_none() && spec.input("other.0").is_none());
+    let mut connected: std::collections::BTreeMap<String, ()> = Default::default();
+    assert_eq!(spec.concrete_port("layers", &connected), "layers.0");
+    connected.insert("layers.0".into(), ());
+    connected.insert("layers.10".into(), ());
+    connected.insert("layers.2".into(), ());
+    assert_eq!(spec.concrete_port("layers", &connected), "layers.11", "appends after the highest index");
+    assert_eq!(spec.ports(&connected), ["layers.0", "layers.2", "layers.10"], "numeric order, not string order");
+}
+
+#[test]
+fn stack_clocks_follow_the_strips_that_hold_them() {
+    let mut p = Project::default();
+    let node = |id: &str, kind: &str, inputs: &[(&str, &str)], time: Option<TimeRange>| Node {
+        id: id.into(),
+        kind: kind.into(),
+        name: id.into(),
+        position: [0.0, 0.0],
+        params: Default::default(),
+        inputs: inputs.iter().map(|(k, v)| (k.to_string(), Link::to(*v))).collect(),
+        time,
+        bypass: false,
+        overrides: Default::default(),
+        locked: false,
+    };
+    // main <- outer_strip(20..60, offset 20) <- outer <- inner_strip(5..15, offset 5) <- inner
+    for n in [
+        node("inner", "stack", &[], None),
+        node("inner_strip", "strip", &[("source", "inner")], Some(TimeRange { start: 5, end: 15, offset: 5 })),
+        node("outer", "stack", &[("layers.0", "inner_strip")], None),
+        node("outer_strip", "strip", &[("source", "outer")], Some(TimeRange { start: 20, end: 60, offset: 20 })),
+        node("main", "stack", &[("layers.0", "outer_strip")], None),
+    ] {
+        p.nodes.insert(n.id.clone(), n);
+    }
+    assert_eq!(p.parent_stack("outer_strip").map(|n| n.id.as_str()), Some("main"));
+    assert_eq!(p.stack_frame("main", 33), Some(33));
+    assert_eq!(p.stack_frame("outer", 33), Some(13));
+    assert_eq!(p.stack_frame("inner", 33), Some(8), "33 - 20 - 5");
+    assert_eq!(p.stack_frame("outer", 10), None, "outer strip not showing yet");
+    assert_eq!(p.stack_frame("inner", 22), None, "outer at 2: inner strip not showing yet");
+    assert_eq!((p.stack_offset("main"), p.stack_offset("outer"), p.stack_offset("inner")), (0, 20, 25));
 }

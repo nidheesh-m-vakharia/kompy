@@ -760,6 +760,7 @@ fn connect(project: &mut Project, catalog: &Catalog, from: &str, to: &str, port:
     let Some(port_spec) = spec.input(port) else {
         return err(format!("unknown input {port:?}; {} has inputs: {}", to_node.kind, spec.input_names()));
     };
+    let port = &spec.concrete_port(port, &to_node.inputs);
     let from_node = &project.nodes[&from_id];
     let from_out = catalog.get(&from_node.kind).map(|s| s.output).unwrap_or_default();
     if from_out != port_spec.ty {

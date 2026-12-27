@@ -52,8 +52,11 @@ pub enum Drag {
     Scrub { field: Field, start_x: f32, start: f64, step: f64, key: String, moved: bool },
     Playhead,
     ViewerPan { start: Point<Pixels>, pan0: Point<f32> },
-    /// Timeline bar: trim an edge or slide the whole range.
-    Trim { node: NodeId, edge: TrimEdge, start_x: f32, orig: kompy_core::TimeRange, key: String },
+    /// A time bar (timeline row, strip or stack card): trim an edge or slide
+    /// the whole range; `frames_per_px` is the bar's clock scale on screen.
+    Trim { node: NodeId, edge: TrimEdge, start_x: f32, orig: kompy_core::TimeRange, key: String, frames_per_px: f32 },
+    /// A stack layer's grip: dragging it up or down changes the layer order.
+    Reorder { stack: NodeId, layer: NodeId, start_y: f32, row_h: f32, index0: usize, key: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +94,8 @@ pub struct Workspace {
     pub selection: BTreeSet<NodeId>,
     /// The most recent single selection; the viewer keeps showing it.
     pub last_selected: Option<NodeId>,
+    /// The stack whose clock the docked timeline shows (see `stack_cards::active_stack`).
+    pub active_stack: Option<NodeId>,
     pub frame: i64,
     pub playing: Option<(Instant, i64)>,
     pub mode: ViewMode,
@@ -183,6 +188,7 @@ impl Workspace {
             focus,
             selection: BTreeSet::new(),
             last_selected: None,
+            active_stack: None,
             frame: 0,
             playing: None,
             mode: ViewMode::Split,
@@ -1161,10 +1167,15 @@ impl Workspace {
             Drag::ViewerPan { start, pan0 } => {
                 self.viewer_pan = point(pan0.x + f32::from(ev.position.x - start.x), pan0.y + f32::from(ev.position.y - start.y));
             }
-            Drag::Trim { node, edge, start_x, orig, key } => {
-                let width = f32::from(self.ruler_bounds.get().size.width).max(1.0);
-                let dur = self.project.settings.duration as i64;
-                let df = ((f32::from(ev.position.x) - *start_x) / width * dur as f32).round() as i64;
+            Drag::Reorder { stack, layer, start_y, row_h, index0, key } => {
+                let delta = ((f32::from(ev.position.y) - *start_y) / row_h.max(1.0)).round() as i64;
+                let (stack, layer, key, target) = (stack.clone(), layer.clone(), key.clone(), *index0 as i64 + delta);
+                if let Some(cmd) = crate::stack_cards::reorder_command(&self.project, &stack, &layer, target) {
+                    self.apply(cmd, Some(key), cx);
+                }
+            }
+            Drag::Trim { node, edge, start_x, orig, key, frames_per_px } => {
+                let df = ((f32::from(ev.position.x) - *start_x) * *frames_per_px).round() as i64;
                 let mut t = *orig;
                 match edge {
                     TrimEdge::Start => t.start = (orig.start + df).min(orig.end - 1),

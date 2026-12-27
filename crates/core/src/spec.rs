@@ -129,6 +129,10 @@ pub struct PortSpec {
     /// What the port carries; most ports take images.
     #[serde(default, rename = "type")]
     pub ty: PortType,
+    /// Takes any number of links, as `name.0`, `name.1`, ... (a stack's
+    /// layers, lowest index first). Connecting to the bare name appends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub variadic: bool,
 }
 
 /// What flows along a connection: a 2D image (the default), or a 3D scene
@@ -171,8 +175,38 @@ impl NodeKindSpec {
         self.params.iter().find(|p| p.name == name)
     }
 
+    /// The spec for an input port; `layers.3` resolves to a variadic `layers`.
     pub fn input(&self, name: &str) -> Option<&PortSpec> {
-        self.inputs.iter().find(|p| p.name == name)
+        self.inputs.iter().find(|p| p.name == name).or_else(|| {
+            let (base, index) = name.rsplit_once('.')?;
+            if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            self.inputs.iter().find(|p| p.variadic && p.name == base)
+        })
+    }
+
+    /// The concrete port a connection to `name` lands on: the bare name of a
+    /// variadic port means the next free index after the highest connected.
+    pub fn concrete_port<V>(&self, name: &str, connected: &BTreeMap<String, V>) -> String {
+        match self.inputs.iter().find(|p| p.name == name && p.variadic) {
+            Some(p) => format!("{}.{}", p.name, variadic_indices(&p.name, connected).last().map_or(0, |i| i + 1)),
+            None => name.to_string(),
+        }
+    }
+
+    /// Input ports to evaluate, in order: fixed ports as declared, and for a
+    /// variadic port each connected index, lowest first.
+    pub fn ports<V>(&self, connected: &BTreeMap<String, V>) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &self.inputs {
+            if p.variadic {
+                out.extend(variadic_indices(&p.name, connected).into_iter().map(|i| format!("{}.{i}", p.name)));
+            } else {
+                out.push(p.name.clone());
+            }
+        }
+        out
     }
 
     pub fn param_names(&self) -> String {
@@ -183,9 +217,19 @@ impl NodeKindSpec {
         if self.inputs.is_empty() {
             "(none)".into()
         } else {
-            self.inputs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+            self.inputs.iter().map(|p| if p.variadic { format!("{0} ({0}.0, {0}.1, ...)", p.name) } else { p.name.clone() }).collect::<Vec<_>>().join(", ")
         }
     }
+}
+
+/// Connected indices of variadic port `base`, ascending.
+fn variadic_indices<V>(base: &str, connected: &BTreeMap<String, V>) -> Vec<usize> {
+    let mut v: Vec<usize> = connected
+        .keys()
+        .filter_map(|k| k.strip_prefix(base)?.strip_prefix('.')?.parse().ok())
+        .collect();
+    v.sort_unstable();
+    v
 }
 
 /// All node kinds known to this build.

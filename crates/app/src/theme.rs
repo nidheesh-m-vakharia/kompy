@@ -63,6 +63,8 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "blur" | "glow" | "sharpen" => "droplets",
         "merge" => "layers",
         "viewer" => "eye",
+        "strip" => "strip",
+        "stack" => "stack",
         "crop" => "crop",
         "export" => "download",
         k if k.contains("mask") => "mask",

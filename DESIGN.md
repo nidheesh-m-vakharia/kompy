@@ -315,6 +315,27 @@ shader through the same resolved values as every other node, so keyframes
 and expressions drive effect params with no extra code. Format and uniforms
 are in docs/effects.md.
 
+## 10d. Strips and stacks (timeline on the graph)
+
+Timing lives on the graph in two kinds. A **strip** puts one input on the
+clock of the stack it feeds: its time range is the window it shows in
+(transparent outside), the range's offset is where its source's frame 0
+lands, and `opacity`, `fade_in` and `fade_out` scale it. A **stack** layers
+any number of inputs (`layers.0` in front) on a clock of its own that starts
+at 0; `length` ends it (0: the project's duration).
+
+Time is remapped only at strips: the renderer evaluates a strip's source at
+`frame - offset`. So a stack fed into another stack through a strip is
+footage there. Moving that strip (start, end and offset together) or trimming
+it (start or end alone) never changes the inner stack's strips. Grouping is
+a stack inside a stack.
+
+`layers` is a variadic port (`PortSpec::variadic`): connecting to the bare
+name appends the next index, and `NodeKindSpec::ports` lists connected
+indices in numeric order. `Project::stack_frame` gives where a stack's clock
+stands at a project frame, following the strips that hold it. The canvas
+uses it to draw each layer's window and playhead in stack and strip rows.
+
 ## 11. Risks
 
 1. **GPUI fork churn.** gpui-ce is pinned exactly. If it stalls, the viewer

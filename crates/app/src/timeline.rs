@@ -95,12 +95,13 @@ impl TimelineState {
     }
 }
 
+/// The project frame under `x` on the ruler, which shows the active stack's clock.
 pub fn frame_at(ws: &Workspace, x: Pixels) -> i64 {
     let b = ws.ruler_bounds.get();
     let w = f32::from(b.size.width).max(1.0);
-    let dur = ws.project.settings.duration.max(1) as i64;
+    let clock = crate::stack_cards::timeline_clock(ws);
     let t = (f32::from(x - b.origin.x) / w).clamp(0.0, 0.9999);
-    ((t * dur as f32).floor() as i64).min(dur - 1)
+    ((t * clock.len as f32).floor() as i64).min(clock.len - 1) + clock.offset
 }
 
 fn timecode(frame: i64, fps: f64) -> String {
@@ -449,9 +450,12 @@ fn key_marker(ws: &Workspace, id: String, pos: f32, keys: Vec<KeyRef>, interp: I
 
 pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> impl IntoElement {
     ws.prune_key_selection();
-    let dur = ws.project.settings.duration.max(1) as i64;
+    // The ruler and rows show the active stack's own clock (or the project's).
+    ws.active_stack = crate::stack_cards::active_stack(ws);
+    let clock = crate::stack_cards::timeline_clock(ws);
+    let dur = clock.len;
     let fps = ws.project.settings.frame_rate.as_f64();
-    let frame = ws.frame;
+    let frame = ws.frame - clock.offset;
     let bounds_cell = ws.ruler_bounds.clone();
     let pos = move |f: i64| (f as f32 / dur as f32).clamp(0.0, 1.0);
     let playing = ws.playing.is_some();
@@ -527,12 +531,13 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
     } else {
         (0..=dur).step_by(label_step as usize).map(|f| label(f, f.to_string())).collect()
     };
-    let marks = marker_lane(ws, dur, cx);
+    // Markers are project times: shown on a top-level clock only.
+    let marks = if clock.offset == 0 && clock.path.len() <= 1 { marker_lane(ws, dur, cx) } else { Vec::new() };
 
     let body = match tab {
         1 => crate::curves::render(ws, cx).into_any_element(),
         2 => crate::comments::render(ws, window, cx).into_any_element(),
-        _ => layer_rows(ws, dur, frame, cx).into_any_element(),
+        _ => layer_rows(ws, dur, frame, clock.stack.clone(), cx).into_any_element(),
     };
 
     div()
@@ -617,7 +622,22 @@ pub fn render(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
                 .flex()
                 .border_b_1()
                 .border_color(theme::gray(4))
-                .child(div().w(px(LABEL_W)).flex_none().border_r_1().border_color(theme::gray(4)))
+                .child(
+                    div()
+                        .w(px(LABEL_W))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_3()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(11.0))
+                        .text_color(theme::gray(10))
+                        .border_r_1()
+                        .border_color(theme::gray(4))
+                        .when(!clock.path.is_empty(), |d| d.child(theme::icon("stack", 12.0, theme::gray(10))).child(clock.path.join(" › "))),
+                )
                 .child(
                     div()
                         .id("ruler")
@@ -795,13 +815,21 @@ fn begin_rename(ws: &mut Workspace, name: &str, window: &mut Window, cx: &mut Co
     cx.notify();
 }
 
-fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, stack: Option<NodeId>, cx: &mut Context<Workspace>) -> impl IntoElement {
     let pos = move |f: i64| (f as f32 / dur as f32).clamp(0.0, 1.0);
     let key_pos = move |f: i64| pos(f) + 0.5 / dur as f32;
-    // Layer rows, top of the graph first (like a layer stack).
+    let clock_len = dur;
     let project = ws.project.clone();
-    let mut nodes: Vec<&Node> = project.nodes.values().collect();
-    nodes.sort_by(|a, b| a.position[1].total_cmp(&b.position[1]).then(a.position[0].total_cmp(&b.position[0])));
+    // A stack's layers, front first; with no stack, every node, top of the
+    // graph first (like a layer stack).
+    let nodes: Vec<&Node> = match stack.as_ref().and_then(|id| project.nodes.get(id)) {
+        Some(s) => crate::stack_cards::layers(&project, s),
+        None => {
+            let mut all: Vec<&Node> = project.nodes.values().collect();
+            all.sort_by(|a, b| a.position[1].total_cmp(&b.position[1]).then(a.position[0].total_cmp(&b.position[0])));
+            all
+        }
+    };
     // Row descriptors first (cheap); elements only for the visible window.
     enum Row<'a> {
         Layer(&'a Node),
@@ -891,7 +919,8 @@ fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspa
                     cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         let key = ws.next_gesture();
-                        ws.drag = Drag::Trim { node: node.clone(), edge, start_x: f32::from(ev.position.x), orig: range, key };
+                        let frames_per_px = clock_len as f32 / f32::from(ws.ruler_bounds.get().size.width).max(1.0);
+                        ws.drag = Drag::Trim { node: node.clone(), edge, start_x: f32::from(ev.position.x), orig: range, key, frames_per_px };
                     }),
                 )
         };
@@ -951,7 +980,8 @@ fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, cx: &mut Context<Workspa
                                         ws.tl.selected.clear();
                                         ws.selection = [bar_id.clone()].into();
                                         let key = ws.next_gesture();
-                                        ws.drag = Drag::Trim { node: bar_id.clone(), edge: TrimEdge::Move, start_x: f32::from(ev.position.x), orig: range, key };
+                                        let frames_per_px = clock_len as f32 / f32::from(ws.ruler_bounds.get().size.width).max(1.0);
+                                        ws.drag = Drag::Trim { node: bar_id.clone(), edge: TrimEdge::Move, start_x: f32::from(ev.position.x), orig: range, key, frames_per_px };
                                         ws.request_render();
                                         cx.notify();
                                     }),

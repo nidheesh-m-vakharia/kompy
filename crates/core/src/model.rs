@@ -318,6 +318,49 @@ impl Project {
             .or_else(|| self.nodes.values().max_by(|a, b| a.position[1].total_cmp(&b.position[1])))
     }
 
+    /// The stack `id` is a layer of. Strips and other layers are timed on
+    /// that stack's clock.
+    pub fn parent_stack(&self, id: &str) -> Option<&Node> {
+        self.nodes.values().find(|n| n.kind == "stack" && n.inputs.iter().any(|(p, l)| p.starts_with("layers.") && l.node == id))
+    }
+
+    /// Length of a stack's clock in frames: its `length` param, or the
+    /// project's duration when that is 0 or unset.
+    pub fn stack_length(&self, stack: &Node) -> i64 {
+        let len = stack.param_at("length", 0.0).and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+        if len > 0 { len } else { self.settings.duration as i64 }
+    }
+
+    /// The strip that holds a stack (feeds it into a parent stack), if any.
+    pub fn holder_strip(&self, stack_id: &str) -> Option<&Node> {
+        self.nodes.values().find(|n| n.kind == "strip" && n.inputs.get("source").is_some_and(|l| l.node == stack_id))
+    }
+
+    /// Project frame where a stack's clock reads 0: the offsets of the
+    /// strips holding it, summed down to a top-level stack.
+    pub fn stack_offset(&self, stack_id: &str) -> i64 {
+        match self.holder_strip(stack_id) {
+            None => 0,
+            Some(strip) => {
+                let parent = self.parent_stack(&strip.id).map_or(0, |p| self.stack_offset(&p.id));
+                parent + strip.time.map_or(0, |t| t.offset)
+            }
+        }
+    }
+
+    /// Where a stack's clock stands at project `frame`. A stack held by a
+    /// strip runs at `parent clock - strip offset`, down to a top-level
+    /// stack (which runs on project time). `None` while a holding strip is
+    /// not showing it.
+    pub fn stack_frame(&self, stack_id: &str, frame: i64) -> Option<i64> {
+        let Some(strip) = self.holder_strip(stack_id) else { return Some(frame) };
+        let parent_frame = match self.parent_stack(&strip.id) {
+            Some(p) => self.stack_frame(&p.id, frame)?,
+            None => frame,
+        };
+        strip.visible_at(parent_frame).then(|| parent_frame - strip.time.map_or(0, |t| t.offset))
+    }
+
     /// Nodes that read from `id`, as (node, port) pairs.
     pub fn downstream_links(&self, id: &str) -> Vec<(NodeId, String)> {
         self.nodes

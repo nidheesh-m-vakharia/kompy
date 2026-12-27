@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kompy_core::*;
 
 fn catalog() -> Arc<Catalog> {
-    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new(), ty: Default::default() };
+    let port = |name: &str| PortSpec { name: name.into(), label: name.into(), doc: String::new(), ty: Default::default(), variadic: false };
     let spec = |kind: &str, label: &str, inputs: Vec<PortSpec>, params: Vec<ParamSpec>| NodeKindSpec {
         kind: kind.into(),
         label: label.into(),

@@ -476,3 +476,30 @@ async fn effect_files_create_render_update() {
     assert!(text(&r).contains("tnt.rgb"), "{}", text(&r));
     kompy_render::fx::registry().set_project_dir(None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stacks_take_layers_and_nest_through_strips() {
+    let h = start().await;
+    let r = call(&h, "list_node_kinds", json!({})).await;
+    assert!(text(&r).contains("\"variadic\": true"), "stack layers are listed as variadic");
+    for (kind, id) in [("solid", "bg"), ("strip", "bg_strip"), ("stack", "shot"), ("strip", "shot_strip"), ("stack", "main")] {
+        let r = call(&h, "add_node", json!({"kind": kind, "id": id})).await;
+        assert!(!is_err(&r), "{}", text(&r));
+    }
+    for (from, to, port) in [("bg", "bg_strip", "source"), ("bg_strip", "shot", "layers"), ("shot", "shot_strip", "source"), ("shot_strip", "main", "layers")] {
+        let r = call(&h, "connect", json!({"from": from, "to": to, "port": port})).await;
+        assert!(!is_err(&r), "{}", text(&r));
+    }
+    let r = call(&h, "connect", json!({"from": "bg", "to": "main", "port": "layers"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let inputs: Vec<String> = h.session.lock().project().nodes["main"].inputs.keys().cloned().collect();
+    assert_eq!(inputs, ["layers.0", "layers.1"]);
+    let r = call(&h, "connect", json!({"from": "bg", "to": "main", "port": "layerz"})).await;
+    assert!(is_err(&r) && text(&r).contains("layers (layers.0, layers.1, ...)"), "{}", text(&r));
+    // Move the shot: its whole range shifts, nothing inside changes.
+    let r = call(&h, "set_time_range", json!({"node": "shot_strip", "start": 3, "end": 9, "offset": 3})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "render_frame", json!({"node": "main", "frame": 5})).await;
+    assert!(!is_err(&r) && r.content.iter().any(|c| c.as_image().is_some()), "{}", text(&r));
+    assert_eq!(h.session.lock().project().nodes["bg_strip"].time, None);
+}

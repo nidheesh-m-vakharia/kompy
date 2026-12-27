@@ -170,6 +170,9 @@ impl Renderer {
             Source::Mesh3d | Source::Light3d | Source::Render3d => {
                 anyhow::bail!("{}: 3D kinds are evaluated as scenes, not image sources", what())
             }
+            Source::Strip | Source::Stack => {
+                anyhow::bail!("{}: timeline kinds are evaluated by the renderer, not as image sources", what())
+            }
             Source::Image => {
                 let (path, tex, linear) = self.load_image_tex(dir, node, values)?;
                 let modified = self.media[&path].modified;

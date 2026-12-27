@@ -1,0 +1,14 @@
+{
+  "kind": "stack",
+  "label": "Stack",
+  "category": "Timeline",
+  "doc": "Layers its inputs over each other, layers.0 in front. Connect to \"layers\" to add a layer on the bottom. A stack has a clock of its own starting at 0: strips inside it are timed on that clock, and a stack fed into another stack through a strip plays as one piece of footage there. Length is in frames (0: the project's duration); the stack is transparent past it.",
+  "source": "stack",
+  "inputs": [
+    { "name": "layers", "label": "Layers", "variadic": true }
+  ],
+  "params": [
+    { "name": "length", "label": "Length (frames)", "type": "int", "min": 0, "max": 1000000, "default": 0 }
+  ],
+  "passes": []
+}

@@ -78,6 +78,7 @@ pub struct Renderer {
     catalog: Arc<Catalog>,
     pipelines: HashMap<(String, Precision), (wgpu::BindGroupLayout, Vec<wgpu::ComputePipeline>)>,
     mix_pipelines: HashMap<Precision, wgpu::ComputePipeline>,
+    over_pipelines: HashMap<Precision, wgpu::ComputePipeline>,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
     cache: HashMap<u64, CacheEntry>,
@@ -112,6 +113,8 @@ mod host;
 mod motion;
 #[path = "scene3d.rs"]
 mod scene3d;
+#[path = "timeline.rs"]
+mod timeline;
 
 impl Renderer {
     pub fn new(gpu: Gpu) -> Result<Self> {
@@ -133,6 +136,7 @@ impl Renderer {
             catalog,
             pipelines: HashMap::new(),
             mix_pipelines: HashMap::new(),
+            over_pipelines: HashMap::new(),
             sampler,
             dummy,
             cache: HashMap::new(),
@@ -227,6 +231,12 @@ impl Renderer {
             let node = node.clone();
             return self.eval_render3d(req, &node, encoder, visiting);
         }
+        if kind.source == Some(crate::kinds::Source::Strip) {
+            return self.eval_strip(req, node, encoder, visiting);
+        }
+        if kind.source == Some(crate::kinds::Source::Stack) {
+            return self.eval_stack(req, node, encoder, visiting);
+        }
         if kind.spec.output == kompy_core::PortType::Scene {
             bail!(
                 "{} ({}) outputs a 3D scene, not an image; connect it to a Render 3D node's scene input and view that",
@@ -252,7 +262,7 @@ impl Renderer {
         // Inputs first.
         visiting.push(id.to_string());
         let mut inputs: BTreeMap<String, Rendered> = BTreeMap::new();
-        let ports: Vec<String> = kind.spec.inputs.iter().map(|p| p.name.clone()).collect();
+        let ports = kind.spec.ports(&node.inputs);
         for port in ports {
             let r = match node.inputs.get(&port) {
                 Some(link) => self.eval(req, &link.node.clone(), encoder, visiting)?,

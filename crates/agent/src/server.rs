@@ -91,7 +91,8 @@ pub struct ConnectArg {
     pub from: String,
     /// Downstream node.
     pub to: String,
-    /// Input port on the downstream node.
+    /// Input port on the downstream node. For a variadic port (a stack's
+    /// "layers"), the bare name appends a new link; "layers.2" targets one.
     pub port: String,
 }
 
@@ -380,7 +381,14 @@ pub fn kind_schema(k: &NodeKindSpec) -> Json {
         "label": k.label,
         "category": k.category,
         "doc": k.doc,
-        "inputs": k.inputs.iter().map(|i| json!({"name": i.name, "label": i.label, "doc": i.doc})).collect::<Vec<_>>(),
+        "inputs": k.inputs.iter().map(|i| {
+            let mut port = json!({"name": i.name, "label": i.label, "doc": i.doc});
+            if i.variadic {
+                port["variadic"] = json!(true);
+                port["doc"] = json!(format!("Any number of links: \"{0}.0\", \"{0}.1\", ...; connecting to \"{0}\" appends. {1}", i.name, i.doc).trim_end().to_string());
+            }
+            port
+        }).collect::<Vec<_>>(),
         "params": {"type": "object", "properties": props},
     })
 }

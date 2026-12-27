@@ -50,6 +50,10 @@ pub enum Source {
     Render3d,
     /// A posed SVG character sheet, rasterized at its displayed size.
     Character,
+    /// Puts its input on the parent stack's clock (time range, fades).
+    Strip,
+    /// Layers its inputs, `layers.0` in front, on a clock of its own.
+    Stack,
 }
 
 impl Source {
@@ -91,7 +95,7 @@ fn source_fields(source: Option<Source>) -> &'static [(&'static str, FieldTy)] {
         // 0 = sRGB, 1 = BT.709, 2 = linear (resolved from the colorspace param).
         Some(Source::Video) => &[("media_transfer", FieldTy::I32)],
         Some(Source::Mesh3d | Source::Light3d | Source::Render3d) => &[],
-        Some(Source::Character) => &[],
+        Some(Source::Character | Source::Strip | Source::Stack) => &[],
         None => &[],
     }
 }
@@ -166,6 +170,7 @@ impl Kind {
                 label: "Mask".into(),
                 doc: "Limits the effect to where this input's alpha is opaque.".into(),
                 ty: Default::default(),
+                variadic: false,
             });
             m.spec.params.push(ParamSpec {
                 name: MIX_PARAM.into(),

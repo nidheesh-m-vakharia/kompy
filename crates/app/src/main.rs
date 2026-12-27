@@ -14,6 +14,7 @@ mod palette;
 mod perf;
 mod panels;
 mod render_worker;
+mod stack_cards;
 mod theme;
 mod timeline;
 mod toolbar;
