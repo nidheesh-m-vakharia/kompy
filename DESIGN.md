@@ -185,10 +185,24 @@ SetSettings, Batch(Vec<Command>)
   on the GPU.
 * **Interaction.** While a slider/handle is dragged the viewer renders at
   1/2 or 1/4 scale, then refines.
-* **Color.** Inputs declare a transfer (sRGB for 8-bit images, BT.709 for
-  video, linear for EXR/float). Decoding linearizes and premultiplies. Export
-  and the viewer apply the inverse transform after unpremultiplying where
-  the target is straight-alpha.
+* **Color.** One fixed working space: scene-linear ACEScg (AP1, ACES
+  white), with no project color settings. Input -> working -> output is
+  decided only by formats. Media nodes resolve their input space from the
+  file (video color tags and camera log names in metadata, ICC profile
+  descriptions, EXR chromaticities; untagged video is assumed Rec.709 and
+  `check` says so); their `input_transfer` and `input_gamut` params
+  override either half on its own. They decode with
+  `to_work(code, transfer, gamut)`. Outputs convert by format: sRGB
+  for stills and the viewer, Rec.709 primaries with the BT.1886 gamma 2.4
+  for video (tagged bt709, so a reference display matches the viewer;
+  QuickTime's own gamma makes it look slightly lighter), ACEScg for EXR
+  (tagged with AP1 chromaticities). `kompy_core::color` is the single
+  source of the primaries, Bradford-adapted matrices and transfer curves;
+  `kompy_render::color` generates the WGSL helpers (`to_work`,
+  `srgb_to_work`, `work_to_rec709`, `luma`) prepended to every shader.
+  Colors are stored in ACEScg (schema 2 migrated linear Rec.709 colors);
+  commands also take sRGB hex. Display-mode effect files are converted to
+  and from sRGB around the shader.
 
 ## 7. Project format
 
@@ -425,9 +439,9 @@ interest); very large blur radii sample sparsely rather than downsampling.
 
 **M7, full export: works, with gaps.** Codecs, containers, stills and
 sequences as listed in the README, validated before starting, VideoToolbox
-when present, progress and cancel, audio passthrough. Gaps: video uses the
-BT.709 OETF, so exports can look lighter in the shadows than the viewer in
-some players; WebP is lossless only; GIF alpha is 1-bit. In a debug build a
+when present, progress and cancel, audio passthrough. Video encodes Rec.709
+with the BT.1886 gamma 2.4 (see Color in section 6). Gaps: WebP is lossless
+only; GIF alpha is 1-bit. In a debug build a
 30-frame 1080p render (text, matte, glow over video) downscaled to 640x360
 H.265 took 9.4 s; release-build export speed is not yet measured.
 

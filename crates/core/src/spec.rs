@@ -24,7 +24,8 @@ pub enum ParamType {
         max: Option<f64>,
     },
     Bool,
-    /// Linear RGBA, straight (not premultiplied) for editing.
+    /// Linear ACEScg RGBA (Kompy's working space), straight (not
+    /// premultiplied) for editing. Commands also take sRGB hex ("#rrggbb").
     Color,
     /// A position or size in project pixels.
     Point,
@@ -62,7 +63,7 @@ impl ParamType {
             ParamType::Float { min, max } => format!("a number{}", range(min, max)),
             ParamType::Int { min, max } => format!("an integer{}", range(min, max)),
             ParamType::Bool => "true or false".into(),
-            ParamType::Color => "a linear RGBA color [r, g, b, a]".into(),
+            ParamType::Color => "a color: [r, g, b, a] in linear ACEScg (Kompy's working space), or an sRGB hex string \"#rrggbb\" / \"#rrggbbaa\"".into(),
             ParamType::Point => "a point [x, y] in pixels".into(),
             ParamType::Enum { options } => format!("one of {}", options.join(", ")),
             ParamType::String => "a string".into(),

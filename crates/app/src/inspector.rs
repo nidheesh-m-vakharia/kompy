@@ -105,10 +105,12 @@ fn key_button(ws: &Workspace, n: &Node, spec: &ParamSpec, window: &mut Window, c
         .into_any_element()
 }
 
+/// The picker shows and edits sRGB; the param stores linear ACEScg.
 fn color_picker(ws: &mut Workspace, n: &Node, spec: &ParamSpec, c: [f64; 4], window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
-    let enc = |x: f64| kompy_media::still::encode_srgb(x as f32);
+    use kompy_core::color::{Gamut, Transfer, apply, rec709_to_working};
+    let srgb = apply(Gamut::Rec709.from_working(), [c[0], c[1], c[2]]).map(|v| Transfer::Srgb.encode(v).unwrap_or(0.0) as f32);
     let key = (n.id.clone(), spec.name.clone());
-    let display = gpui::rgb_to_hsla(gpui::Rgba::new(enc(c[0]), enc(c[1]), enc(c[2]), c[3] as f32));
+    let display = gpui::rgb_to_hsla(gpui::Rgba::new(srgb[0], srgb[1], srgb[2], c[3] as f32));
     let state = match ws.color_pickers.get(&key).cloned() {
         Some(s) => {
             let differs = s.read(cx).value().is_none_or(|v| {
@@ -126,8 +128,8 @@ fn color_picker(ws: &mut Workspace, n: &Node, spec: &ParamSpec, c: [f64; 4], win
             cx.subscribe_in(&s, window, move |ws, _, ev: &ColorPickerEvent, _, cx| {
                 let ColorPickerEvent::Change(Some(color)) = ev else { return };
                 let rgb = gpui::hsla_to_rgba(*color);
-                let lin = |v: f32| kompy_media::still::decode_srgb(v) as f64;
-                let value = Value::Vec4([lin(rgb.red), lin(rgb.green), lin(rgb.blue), rgb.alpha as f64]);
+                let lin = |v: f32| Transfer::Srgb.decode(v as f64);
+                let value = Value::Vec4(rec709_to_working([lin(rgb.red), lin(rgb.green), lin(rgb.blue), rgb.alpha as f64]));
                 let animated = ws.project.nodes.get(&node).and_then(|n| n.params.get(&param)).is_some_and(Param::is_animated);
                 let cmd = if animated {
                     Command::SetKeyframe { node: node.clone(), param: param.clone(), frame: ws.frame, value, interp: None, ease: None }

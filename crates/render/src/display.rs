@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::{DISPLAY_FORMAT, Gpu};
 
-/// Converts a linear, premultiplied working texture into the sRGB-encoded
-/// display texture the UI samples, over a checkerboard.
+/// Converts a working (linear ACEScg), premultiplied texture into the
+/// sRGB-encoded display texture the UI samples, over a checkerboard.
 pub struct DisplayTransform {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -12,7 +12,10 @@ pub struct DisplayTransform {
 impl DisplayTransform {
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(wgpu::include_wgsl!("shaders/display.wgsl"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("display"),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::color::wgsl_library(), include_str!("shaders/display.wgsl")).into()),
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("display"),
             entries: &[wgpu::BindGroupLayoutEntry {

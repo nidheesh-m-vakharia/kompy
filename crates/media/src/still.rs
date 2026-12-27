@@ -1,13 +1,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-
-/// How stored values map to linear light.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transfer {
-    Srgb,
-    Linear,
-}
+use image::ImageDecoder;
+use kompy_core::color::{ColorSpace, Detected};
 
 /// An RGBA float image, row-major, top row first.
 #[derive(Clone, Debug)]
@@ -56,19 +51,71 @@ pub fn decode_srgb(x: f32) -> f32 {
 }
 
 /// Decodes an image file to straight-alpha RGBA in its stored encoding (not
-/// linearized). Also returns the transfer the file most likely uses.
-pub fn read_image(path: &Path) -> Result<(Pixels, Transfer)> {
-    let img = image::ImageReader::open(path)
+/// linearized), with the color space the file says it is in: float images
+/// (EXR) from their `chromaticities`, others from their ICC profile.
+pub fn read_image(path: &Path) -> Result<(Pixels, Detected)> {
+    let mut decoder = image::ImageReader::open(path)
         .with_context(|| format!("opening {}", path.display()))?
         .with_guessed_format()?
-        .decode()
+        .into_decoder()
         .with_context(|| format!("decoding {}", path.display()))?;
-    let transfer = match img {
-        image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_) => Transfer::Linear,
-        _ => Transfer::Srgb,
+    let icc = decoder.icc_profile().ok().flatten();
+    let img = image::DynamicImage::from_decoder(decoder).with_context(|| format!("decoding {}", path.display()))?;
+    let color = match img {
+        image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_) => ColorSpace::detect_linear(exr_primaries(path)),
+        _ => ColorSpace::detect_still(icc.as_deref().and_then(icc_description).as_deref()),
     };
     let rgba = img.to_rgba32f();
-    Ok((Pixels { width: rgba.width(), height: rgba.height(), data: rgba.into_raw() }, transfer))
+    Ok((Pixels { width: rgba.width(), height: rgba.height(), data: rgba.into_raw() }, color))
+}
+
+/// The color space of an image file, from its header (no pixel decode).
+pub fn color_of(path: &Path) -> Result<Detected> {
+    let mut decoder = image::ImageReader::open(path)
+        .with_context(|| format!("opening {}", path.display()))?
+        .with_guessed_format()?
+        .into_decoder()
+        .with_context(|| format!("reading {}", path.display()))?;
+    let float = matches!(decoder.color_type(), image::ColorType::Rgb32F | image::ColorType::Rgba32F);
+    Ok(if float {
+        ColorSpace::detect_linear(exr_primaries(path))
+    } else {
+        let icc = decoder.icc_profile().ok().flatten();
+        ColorSpace::detect_still(icc.as_deref().and_then(icc_description).as_deref())
+    })
+}
+
+/// An OpenEXR file's `chromaticities` primaries (red, green, blue xy).
+fn exr_primaries(path: &Path) -> Option<[[f64; 2]; 3]> {
+    let meta = exr::meta::MetaData::read_from_file(path, false).ok()?;
+    let c = meta.headers.first()?.shared_attributes.chromaticities?;
+    let xy = |v: exr::math::Vec2<f32>| [v.0 as f64, v.1 as f64];
+    Some([xy(c.red), xy(c.green), xy(c.blue)])
+}
+
+/// The description of an ICC profile (`desc` tag, v2 text or v4 mluc).
+fn icc_description(icc: &[u8]) -> Option<String> {
+    let u32_at = |o: usize| icc.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let count = u32_at(128)?;
+    let (offset, size) = (0..count.min(256)).find_map(|i| {
+        let e = 132 + i * 12;
+        (icc.get(e..e + 4)? == b"desc").then(|| Some((u32_at(e + 4)?, u32_at(e + 8)?)))?
+    })?;
+    let tag = icc.get(offset..offset + size)?;
+    match tag.get(0..4)? {
+        b"desc" => {
+            let n = u32_at(offset + 8)?;
+            let text = tag.get(12..12 + n)?;
+            Some(String::from_utf8_lossy(text).trim_end_matches('\0').to_string())
+        }
+        b"mluc" => {
+            // First record: length and offset of UTF-16BE text.
+            let (len, at) = (u32_at(offset + 20)?, u32_at(offset + 24)?);
+            let units: Vec<u16> = tag.get(at..at + len)?.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            Some(String::from_utf16_lossy(&units))
+        }
+        _ => None,
+    }
 }
 
 /// File extensions Kompy reads as still images.

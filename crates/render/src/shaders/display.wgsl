@@ -1,5 +1,6 @@
-// Display transform: linear, premultiplied working image -> sRGB-encoded
-// Rgba8Unorm, composited over a checkerboard so alpha is visible.
+// Display transform: the working image (linear ACEScg, premultiplied) ->
+// sRGB-encoded Rgba8Unorm, composited over a checkerboard so alpha is
+// visible. Matches the sRGB still export; the color library is prepended.
 
 @group(0) @binding(0) var src: texture_2d<f32>;
 
@@ -26,6 +27,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let c = textureLoad(src, p, 0);
     let check = select(0.18, 0.28, ((p.x / 16) + (p.y / 16)) % 2 == 0);
     // Premultiplied over: c + bg * (1 - a), all in linear light.
-    let lin = c.rgb + vec3<f32>(check) * (1.0 - c.a);
+    let lin = work_to_rec709(c.rgb) + vec3<f32>(check) * (1.0 - c.a);
     return vec4<f32>(encode_srgb(lin), 1.0);
 }

@@ -12,6 +12,7 @@
 //! - [`sync`]: keyframes and layer edges near markers, offsets in ms
 //! - [`audio`]: mix loudness and peaks, clipping, clicks, masked voice,
 //!   silences (when the project has audio clips)
+//! - [`color`]: media whose color space had to be assumed
 //!
 //! To add a section (audio, say): add a module with
 //! `pub fn check(ctx: &Ctx, report: &mut CheckReport) -> anyhow::Result<()>`,
@@ -19,6 +20,7 @@
 //! `report.sections["audio"]`, and add it to `run`.
 
 pub mod audio;
+pub mod color;
 pub mod picture;
 pub mod style;
 pub mod sync;
@@ -263,6 +265,7 @@ pub fn run(render: &RenderFn, project: Arc<Project>, dir: Option<PathBuf>, node:
     style::check(&ctx, &mut report)?;
     sync::check(&ctx, &mut report)?;
     audio::check(&ctx, &mut report)?;
+    color::check(&ctx, &mut report)?;
     report.issues.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.frame.cmp(&b.frame)).then(a.kind.cmp(&b.kind)));
     Ok(report)
 }

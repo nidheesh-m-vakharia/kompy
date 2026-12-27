@@ -239,8 +239,10 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
                 locked: false,
             };
             for (pname, value) in params {
-                check_param(catalog, &node, pname, value)?;
-                node.params.insert(pname.clone(), value.clone());
+                let mut value = value.clone();
+                hex_colors(catalog, &node, pname, &mut value);
+                check_param(catalog, &node, pname, &value)?;
+                node.params.insert(pname.clone(), value);
             }
             project.nodes.insert(id.clone(), node);
             for (port, from) in inputs {
@@ -273,6 +275,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             if let Param::Animated { keys } = value.base_mut() {
                 prepare_keys(keys);
             }
+            hex_colors(catalog, &project.nodes[&id], param, &mut value);
             check_param(catalog, &project.nodes[&id], param, &value)?;
             let layout = project.active().map(String::from);
             project.nodes.get_mut(&id).unwrap().set_effective(layout.as_deref(), param, value);
@@ -308,6 +311,11 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             let layout = project.active().map(String::from);
             let n = &project.nodes[&id];
             let existing = n.effective(layout.as_deref(), param).cloned();
+            let value = &{
+                let mut p = Param::Static(value.clone());
+                hex_colors(catalog, n, param, &mut p);
+                p.value_at(0.0)
+            };
             let mut keys = match existing.as_ref().map(Param::base) {
                 Some(Param::Animated { keys }) => keys.clone(),
                 _ => Vec::new(),
@@ -620,6 +628,7 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             if let Param::Animated { keys } = value.base_mut() {
                 prepare_keys(keys);
             }
+            hex_colors(catalog, &project.nodes[&id], param, &mut value);
             check_param(catalog, &project.nodes[&id], param, &value)?;
             project.nodes.get_mut(&id).unwrap().set_effective(Some(layout), param, value);
         }
@@ -797,6 +806,25 @@ fn prepare_keys(keys: &mut [Keyframe]) {
         }
     }
     keys.sort_by_key(|k| k.frame);
+}
+
+/// Color params also take an sRGB hex string ("#rrggbb" or "#rrggbbaa"),
+/// stored as the ACEScg value it stands for.
+fn hex_colors(catalog: &Catalog, node: &Node, name: &str, value: &mut Param) {
+    let is_color = catalog.get(&node.kind).and_then(|s| s.param(name)).is_some_and(|p| matches!(p.ty, ParamType::Color));
+    if !is_color {
+        return;
+    }
+    let fix = |v: &mut Value| {
+        if let Some(c) = v.as_str().and_then(crate::color::hex_to_working) {
+            *v = Value::Vec4(c);
+        }
+    };
+    match value.base_mut() {
+        Param::Static(v) => fix(v),
+        Param::Animated { keys } => keys.iter_mut().for_each(|k| fix(&mut k.value)),
+        Param::Expression { .. } => {}
+    }
 }
 
 fn check_param(catalog: &Catalog, node: &Node, name: &str, value: &Param) -> Result<(), CommandError> {

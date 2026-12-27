@@ -67,7 +67,7 @@ pub struct ClearExpressionArg {
 #[tool_router(router = expression_router, vis = "pub(crate)")]
 impl KompyServer {
     #[tool(
-        description = "Drive a number, point or color param with a JavaScript expression (like After Effects): it runs every frame and reads `time`, `value` (the static or keyframed value), `markers`, other layers via param(), and helpers like wiggle/ease/spring/loopCycle. Checked at the first, middle and last frame before it is applied; one undo step. See docs/expressions.md."
+        description = "Drive a number, point or color param with a JavaScript expression (like After Effects): it runs every frame and reads `time`, `value` (the static or keyframed value), `markers`, other layers via param(), and helpers like wiggle/ease/spring/loopCycle. Color values are [r, g, b, a] in linear ACEScg (not sRGB). Checked at the first, middle and last frame before it is applied; one undo step. See docs/expressions.md."
     )]
     async fn set_expression(&self, Parameters(a): Parameters<SetExpressionArg>, peer: Peer<RoleServer>) -> ToolResult {
         let engine = match engine() {

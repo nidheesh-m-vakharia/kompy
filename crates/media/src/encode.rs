@@ -837,14 +837,25 @@ fn write_still(px: &Pixels, r: &Resolved, path: &Path) -> Result<()> {
                 let i = (p.1 * w + p.0) * 4;
                 (data[i], data[i + 1], data[i + 2], data[i + 3])
             };
+            // Pixels are Kompy's working space: tag them as ACEScg (AP1).
+            let ap1 = exr::meta::attribute::Chromaticities {
+                red: Vec2(0.713, 0.293),
+                green: Vec2(0.165, 0.830),
+                blue: Vec2(0.128, 0.044),
+                white: Vec2(0.32168, 0.33767),
+            };
             if r.depth == 16 {
                 let get16 = |p: Vec2<usize>| {
                     let (r, g, b, a) = get(p);
                     (f16::from_f32(r), f16::from_f32(g), f16::from_f32(b), f16::from_f32(a))
                 };
-                Image::from_channels((w, h), SpecificChannels::rgba(get16)).write().to_file(path)?;
+                let mut img = Image::from_channels((w, h), SpecificChannels::rgba(get16));
+                img.attributes.chromaticities = Some(ap1);
+                img.write().to_file(path)?;
             } else {
-                Image::from_channels((w, h), SpecificChannels::rgba(get)).write().to_file(path)?;
+                let mut img = Image::from_channels((w, h), SpecificChannels::rgba(get));
+                img.attributes.chromaticities = Some(ap1);
+                img.write().to_file(path)?;
             }
         }
         Codec::Png | Codec::Tiff if r.depth == 16 => {

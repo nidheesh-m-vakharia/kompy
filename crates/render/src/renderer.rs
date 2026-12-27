@@ -66,7 +66,7 @@ struct CacheEntry {
 struct MediaEntry {
     modified: Option<SystemTime>,
     tex: Arc<Tex>,
-    linear: bool,
+    color: kompy_core::color::Detected,
 }
 
 pub struct Renderer {

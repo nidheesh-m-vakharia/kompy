@@ -724,3 +724,115 @@ async fn track_points_explains_bad_requests() {
     let r = call(&h, "track_points", json!({"node": "lonely"})).await;
     assert!(is_err(&r) && text(&r).contains("nothing connected"), "{}", text(&r));
 }
+
+#[tokio::test]
+async fn colors_are_acescg_and_take_srgb_hex() {
+    let h = start().await;
+    let r = call(&h, "get_project", json!({})).await;
+    assert!(text(&r).contains("ACEScg"), "get_project explains the working space");
+    let info = h.client.peer_info().and_then(|i| i.instructions.clone()).unwrap_or_default();
+    assert!(info.contains("ACEScg") && info.contains("NOT sRGB"), "the server instructions say so up front");
+
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "s", "params": {"color": "#ff0000"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let c = h.session.lock().project().nodes["s"].param_at("color", 0.0).unwrap().as_vec4().unwrap();
+    assert!((c[0] - 0.6131).abs() < 1e-3 && (c[1] - 0.0702).abs() < 1e-3, "stored as ACEScg: {c:?}");
+    // And it renders as the sRGB red it was written as.
+    let img = image_of(&call(&h, "render_frame", json!({"node": "s"})).await);
+    let p = img.get_pixel(10, 10);
+    assert!(p[0] >= 254 && p[1] <= 1 && p[2] <= 1, "{p:?}");
+
+    let r = call(&h, "set_keyframes", json!({"node": "s", "param": "color", "keys": [{"frame": 0, "value": "#00ff0080"}]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_params", json!({"node": "s", "params": {"color": "orange"}})).await;
+    assert!(is_err(&r) && text(&r).contains("linear ACEScg") && text(&r).contains("#rrggbb"), "{}", text(&r));
+    let r = call(&h, "list_node_kinds", json!({"kind": "solid"})).await;
+    assert!(text(&r).contains("sRGB hex"), "the schema offers hex: {}", text(&r));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn untagged_video_is_flagged_and_explicit_spaces_win() {
+    let h = start().await;
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(dir.join("plate.mp4"))
+        .status()
+        .expect("ffmpeg must be installed");
+    assert!(ok.success());
+    let r = call(&h, "add_node", json!({"kind": "video", "id": "v", "params": {"file": "plate.mp4"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "get_node", json!({"node": "v"})).await;
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(
+        v["input_color"],
+        json!({"input_transfer": "rec709", "input_gamut": "rec709", "explicit": {"transfer": false, "gamut": false}, "assumed": true}),
+        "{}",
+        v["input_color"]
+    );
+    let r = call(&h, "check", json!({"node": "v"})).await;
+    assert!(text(&r).contains("colorspace_assumed"), "{}", text(&r));
+
+    // Each half on its own: the transfer set, the gamut still from the file.
+    let r = call(&h, "set_params", json!({"node": "v", "params": {"input_transfer": "sony_slog3"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "get_node", json!({"node": "v"})).await;
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(v["input_color"]["input_transfer"], "sony_slog3");
+    assert_eq!(v["input_color"]["input_gamut"], "rec709");
+    assert_eq!(v["input_color"]["explicit"], json!({"transfer": true, "gamut": false}));
+    assert_eq!(v["input_color"]["assumed"], true, "the gamut is still a guess");
+    let r = call(&h, "set_params", json!({"node": "v", "params": {"input_gamut": "sony_sgamut3_cine"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "get_node", json!({"node": "v"})).await;
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    assert_eq!(
+        v["input_color"],
+        json!({"input_transfer": "sony_slog3", "input_gamut": "sony_sgamut3_cine", "explicit": {"transfer": true, "gamut": true}, "assumed": false})
+    );
+    let r = call(&h, "check", json!({"node": "v"})).await;
+    assert!(!text(&r).contains("colorspace_assumed"), "both halves explicit: not a guess");
+    let r = call(&h, "set_params", json!({"node": "v", "params": {"input_gamut": "pal"}})).await;
+    assert!(is_err(&r) && text(&r).contains("sony_sgamut3_cine"), "invalid values list the gamuts: {}", text(&r));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exports_are_tagged_and_exr_round_trips_in_acescg() {
+    let h = start().await;
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "s", "params": {"color": [0.3, 0.6, 0.1, 1.0]}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    for (out, codec, end) in [("still.exr", "exr", 1), ("clip.mp4", "h264", 2)] {
+        let r = call(&h, "export_start", json!({"node": "s", "output": out, "codec": codec, "end": end})).await;
+        assert!(!is_err(&r), "{}", text(&r));
+    }
+    for _ in 0..200 {
+        let r = call(&h, "export_status", json!({})).await;
+        if !text(&r).contains("running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // Video: Rec.709 tags.
+    let probe = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_primaries,color_transfer,color_space", "-of", "default=nw=1"])
+        .arg(dir.join("clip.mp4"))
+        .output()
+        .unwrap();
+    let tags = String::from_utf8_lossy(&probe.stdout);
+    assert!(tags.contains("color_primaries=bt709") && tags.contains("color_transfer=bt709"), "{tags}");
+    // EXR: tagged ACEScg, and importing it gives the same working values.
+    let still = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "exr")).expect("an EXR");
+    let detected = kompy_media::still::color_of(&still).unwrap();
+    assert_eq!((detected.space, detected.assumed), (kompy_core::color::ColorSpace::ACESCG, false));
+    let name = still.file_name().unwrap().to_string_lossy().to_string();
+    let r = call(&h, "add_node", json!({"kind": "image", "id": "back", "params": {"file": name, "fit": "none"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let project = Arc::new(h.session.lock().project().clone());
+    let (render, _) = render_fn();
+    let px = render(RenderJob { project, dir: Some(dir), node: "back".into(), frame: 0, scale: 1.0, encoding: FrameEncoding::LinearPremultiplied, motion_blur: false }).unwrap();
+    let c = px.pixel(5, 5);
+    for (got, want) in c.iter().zip([0.3, 0.6, 0.1, 1.0]) {
+        assert!((*got as f64 - want).abs() < 2e-3, "round trip {c:?}");
+    }
+}
