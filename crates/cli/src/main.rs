@@ -82,7 +82,7 @@ fn mcp(args: &[String]) -> Result<()> {
         drop(renderer);
         let render = kompy_agent::gpu_render_fn(gpu)?;
         let autosave = session.clone();
-        return rt.block_on(async move {
+        let served = rt.block_on(async {
             // Autosave while the agent works; the agent can also call save_project.
             tokio::spawn(async move {
                 loop {
@@ -90,8 +90,15 @@ fn mcp(args: &[String]) -> Result<()> {
                     let _ = autosave.lock().autosave();
                 }
             });
-            kompy_agent::serve(session, render, tokio::io::join(tokio::io::stdin(), tokio::io::stdout())).await
+            kompy_agent::serve(session.clone(), render, tokio::io::join(tokio::io::stdin(), tokio::io::stdout())).await
         });
+        // No person is there to be asked: when the agent disconnects, keep its edits.
+        let mut s = session.lock();
+        if s.is_dirty() {
+            let saved = s.save(None)?;
+            eprintln!("kompy: saved unsaved edits to {}", saved.display());
+        }
+        return served;
     }
     let project = flag(args, "--project").map(PathBuf::from);
     let socket = kompy_agent::find_socket(project.as_deref())?;

@@ -66,3 +66,41 @@ fn headless_mcp_over_stdio() {
     let _ = child.kill();
     assert!(project.join("project.json").exists());
 }
+
+#[test]
+fn headless_mcp_saves_edits_when_the_agent_disconnects() {
+    if kompy_render::Gpu::headless().is_err() {
+        eprintln!("SKIP: no GPU adapter");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p.kompy");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kompy"))
+        .args(["mcp", "--headless"])
+        .arg(&project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let msgs = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "add_node", "arguments": {"kind": "solid", "id": "kept"}}}),
+    ];
+    for (i, m) in msgs.iter().enumerate() {
+        writeln!(stdin, "{m}").unwrap();
+        stdin.flush().unwrap();
+        if i != 1 {
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+        }
+    }
+    drop(stdin); // the agent goes away without calling save_project
+    let output = child.wait_with_output().unwrap();
+    let saved = std::fs::read_to_string(project.join(kompy_core::file::PROJECT_FILE)).unwrap();
+    assert!(saved.contains("\"kept\""), "the edit was written to project.json");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("saved unsaved edits"));
+}
