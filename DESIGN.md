@@ -339,7 +339,12 @@ any number of inputs (`layers.0` in front) on a clock of its own that starts
 at 0; `length` ends it (0: the project's duration).
 
 Time is remapped only at strips: the renderer evaluates a strip's source at
-`frame - offset`. So a stack fed into another stack through a strip is
+`frame - offset`. Video and image sequences show nothing outside their
+frames (before frame 0, after the last), so a window longer than its media
+goes empty rather than freezing; `check` reports it as `source_ended` or
+`source_not_started`. `add_layer` and `set_time_range` start a new window's
+media at its start (offset = start, minus `source_in`); changing an existing
+range keeps its offset, so moving an edge trims. So a stack fed into another stack through a strip is
 footage there. Moving that strip (start, end and offset together) or trimming
 it (start or end alone) never changes the inner stack's strips. Grouping is
 a stack inside a stack.

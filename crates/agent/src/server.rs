@@ -156,7 +156,9 @@ pub struct TimeRangeArg {
     /// End frame (exclusive).
     #[serde(default)]
     pub end: Option<i64>,
-    /// Project frame where media source frame 0 lands.
+    /// Project frame where media source frame 0 lands. Default: unchanged
+    /// when the node already has a range (so moving start or end trims),
+    /// else `start` (media plays from its first frame).
     #[serde(default)]
     pub offset: Option<i64>,
 }
@@ -683,8 +685,11 @@ impl KompyServer {
         let time = match (a.start, a.end) {
             (None, None) => None,
             (start, end) => {
-                let dur = self.session.lock().project().settings.duration as i64;
-                Some(TimeRange { start: start.unwrap_or(0), end: end.unwrap_or(dur), offset: a.offset.unwrap_or(0) })
+                let s = self.session.lock();
+                let dur = s.project().settings.duration as i64;
+                let existing = s.project().find(&a.node).and_then(|n| n.time);
+                let start = start.unwrap_or(0);
+                Some(TimeRange { start, end: end.unwrap_or(dur), offset: a.offset.or(existing.map(|t| t.offset)).unwrap_or(start) })
             }
         };
         self.apply(Command::SetTimeRange { node: a.node, time }, &peer)

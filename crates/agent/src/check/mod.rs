@@ -13,6 +13,7 @@
 //! - [`audio`]: mix loudness and peaks, clipping, clicks, masked voice,
 //!   silences (when the project has audio clips)
 //! - [`color`]: media whose color space had to be assumed
+//! - [`sources`]: strips running past their media, or starting before it
 //!
 //! To add a section (audio, say): add a module with
 //! `pub fn check(ctx: &Ctx, report: &mut CheckReport) -> anyhow::Result<()>`,
@@ -22,6 +23,7 @@
 pub mod audio;
 pub mod color;
 pub mod picture;
+pub mod sources;
 pub mod style;
 pub mod sync;
 pub mod text;
@@ -266,6 +268,7 @@ pub fn run(render: &RenderFn, project: Arc<Project>, dir: Option<PathBuf>, node:
     sync::check(&ctx, &mut report)?;
     audio::check(&ctx, &mut report)?;
     color::check(&ctx, &mut report)?;
+    sources::check(&ctx, &mut report)?;
     report.issues.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.frame.cmp(&b.frame)).then(a.kind.cmp(&b.kind)));
     Ok(report)
 }

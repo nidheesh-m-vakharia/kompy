@@ -98,7 +98,10 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
                 "frozen",
                 Severity::Warning,
                 format!("the picture does not change for {} frames while {} is animated", b - a + 1, n.name),
-                format!("make sure {} reaches the output here (connected, not bypassed, inside its time range, not hidden behind another layer)", n.name),
+                format!(
+                    "make sure {} reaches the output here (connected, not bypassed, inside its time range, not hidden behind another layer); for video, also check it has not run out (see any source_ended issue)",
+                    n.name
+                ),
             ));
         }
     }
