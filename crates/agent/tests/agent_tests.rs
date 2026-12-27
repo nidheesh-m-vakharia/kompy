@@ -723,6 +723,7 @@ async fn track_points_explains_bad_requests() {
     assert!(!is_err(&r), "{}", text(&r));
     let r = call(&h, "track_points", json!({"node": "lonely"})).await;
     assert!(is_err(&r) && text(&r).contains("nothing connected"), "{}", text(&r));
+}
 
 #[tokio::test]
 async fn colors_are_acescg_and_take_srgb_hex() {
