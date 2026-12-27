@@ -28,6 +28,9 @@ pub(super) struct Host {
     pub extra: Vec<(&'static str, Extra)>,
     /// Everything not already in the params that changes the output.
     pub sig: u64,
+    /// No media at this frame (before the source's first frame or after its
+    /// last): the node outputs transparent instead of holding a frame.
+    pub empty: bool,
 }
 
 /// Per-renderer caches for host data.
@@ -286,14 +289,19 @@ impl Renderer {
                     bail!("{} has no file pattern set", what());
                 }
                 let local = frame - node.time.map_or(0, |t| t.offset);
-                let n = param_num(values, "start_frame") as i64 + local.max(0);
+                if local < 0 {
+                    return Ok(Host { empty: true, ..Default::default() });
+                }
+                let n = param_num(values, "start_frame") as i64 + local;
                 let file = kompy_media::video::sequence_path(pattern, n)?;
                 let path = resolve_media(dir, &file);
-                let modified = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .map_err(|_| anyhow!("{}: frame {n} is missing ({})", what(), path.display()))
-                    .ok();
+                let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 let Some(modified) = modified else {
+                    // Past the last file the sequence has ended; a gap inside it is an error.
+                    let last = kompy_media::video::sequence_range(&resolve_media(dir, pattern)).map(|r| r.1);
+                    if last.is_some_and(|last| n > last) {
+                        return Ok(Host { empty: true, ..Default::default() });
+                    }
                     bail!("{}: sequence frame {n} not found at {}", what(), path.display());
                 };
                 let hit = self.host.sequence.iter().find(|(p, m, _, _)| *p == path && *m == Some(modified)).map(|e| (e.2.clone(), e.3));
@@ -327,11 +335,15 @@ impl Renderer {
         }
         let project_fps = self.project_fps;
         let dec = self.host.videos.get_mut(&path).unwrap();
-        // Project frame -> layer-local time -> nearest source frame.
-        let local = (frame - node.time.map_or(0, |t| t.offset)).max(0);
+        // Project frame -> layer-local time -> nearest source frame; outside
+        // the source there is nothing to show.
+        let local = frame - node.time.map_or(0, |t| t.offset);
         let t = local as f64 / project_fps;
-        let src = (t * dec.info.fps_f64() + 1e-6).floor() as u64;
-        let src = src.min(dec.info.frames.saturating_sub(1));
+        let src = (t * dec.info.fps_f64() + 1e-6).floor();
+        if local < 0 || src >= dec.info.frames as f64 {
+            return Ok(Host { empty: true, ..Default::default() });
+        }
+        let src = src as u64;
         let color = resolve_color(values, dec.info.color());
         let key = hash_of(|h| (&path, modified, src).hash(h));
         let tex = match cache_get(&self.host.video_frames, key) {

@@ -329,8 +329,14 @@ fn image_sequence_steps_through_files() {
     assert!(at(&mut t, 0)[0] > 0.99);
     assert!(at(&mut t, 1)[1] > 0.99);
     assert!(at(&mut t, 2)[2] > 0.99);
-    let e = t.r.render(&RenderRequest { project: t.s.project(), dir: Some(dir.path()), node: "q", frame: 5, scale: 1.0 }).err().unwrap();
-    assert!(format!("{e:#}").contains("shot.0006.png"), "{e:#}");
+    // Past the last file the sequence has ended: nothing, not an error.
+    assert_eq!(at(&mut t, 5)[3], 0.0, "transparent after the last frame");
+    // A gap inside the sequence is still an error, naming the missing file.
+    std::fs::remove_file(dir.path().join("shot.0002.png")).unwrap();
+    let e = t.r.render(&RenderRequest { project: t.s.project(), dir: Some(dir.path()), node: "q", frame: 1, scale: 1.0 }).err().unwrap();
+    assert!(format!("{e:#}").contains("shot.0002.png"), "{e:#}");
+    assert_eq!(kompy_media::video::sequence_range(&dir.path().join("shot.####.png")), Some((1, 3)));
+    assert_eq!(kompy_media::video::sequence_range(&dir.path().join("shot.%04d.png")), Some((1, 3)));
 }
 
 /// Every named color space decodes on the GPU exactly as the Rust math says

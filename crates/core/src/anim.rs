@@ -19,9 +19,11 @@ pub enum Interp {
 /// `ease` is a CSS-style cubic bezier `[x1, y1, x2, y2]` in normalized
 /// time/value space, used when `interp` is `bezier`; for `spring`,
 /// `ease[0]` is the bounce. `marker` attaches the key to a named marker:
-/// moving the marker moves the key.
+/// moving the marker moves the key. `id` may be omitted in commands; one
+/// is generated when the key is applied.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
+    #[serde(default)]
     pub id: String,
     pub frame: i64,
     pub value: Value,

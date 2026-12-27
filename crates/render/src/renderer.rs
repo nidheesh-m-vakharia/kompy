@@ -295,6 +295,9 @@ impl Renderer {
             Some(source) => Some(self.prepare_source(source, req.dir, node, &values, req.frame, req.scale, (w, h))?),
             None => None,
         };
+        if host.as_ref().is_some_and(|h| h.empty) {
+            return self.transparent(w, h, precision, encoder);
+        }
 
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         node.kind.hash(&mut hasher);

@@ -601,7 +601,7 @@ async fn add_layer_builds_an_animated_element_in_one_call() {
         let p = s.project();
         assert_eq!(s.history().len(), before + 1, "one undo step");
         let strip = &p.nodes[out["strip"].as_str().unwrap()];
-        assert_eq!(strip.time, Some(kompy_core::TimeRange { start: 2, end: 9, offset: 0 }));
+        assert_eq!(strip.time, Some(kompy_core::TimeRange { start: 2, end: 9, offset: 2 }), "media plays from its first frame at start");
         assert_eq!(strip.inputs["source"].node, out["transform"].as_str().unwrap());
         let xf = &p.nodes[out["transform"].as_str().unwrap()];
         assert_eq!(xf.inputs["source"].node, "title");
@@ -835,4 +835,116 @@ async fn exports_are_tagged_and_exr_round_trips_in_acescg() {
     for (got, want) in c.iter().zip([0.3, 0.6, 0.1, 1.0]) {
         assert!((*got as f64 - want).abs() < 2e-3, "round trip {c:?}");
     }
+}
+
+/// A 120-frame clip (4 s at 30 fps) whose brightness changes every frame,
+/// stored losslessly, in the project folder.
+fn ramp_clip(h: &Harness) {
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=32x18:r=30:d=4", "-vf", "geq=lum='2*N':cb=128:cr=128", "-c:v", "png"])
+        .arg(dir.join("ramp.mov"))
+        .status()
+        .expect("ffmpeg must be installed");
+    assert!(ok.success());
+    let settings = kompy_core::Settings { width: 32, height: 18, duration: 200, ..Default::default() };
+    h.session.lock().apply(kompy_core::Command::SetSettings { settings }, Actor::User).unwrap();
+}
+
+async fn frame(h: &Harness, node: &str, f: i64) -> image::RgbaImage {
+    let r = call(h, "render_frame", json!({"node": node, "frame": f})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    image_of(&r)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_layer_plays_media_from_its_first_frame_and_nothing_after_it_ends() {
+    let h = start().await;
+    ramp_clip(&h);
+    // The clip on its own: project frame k is source frame k.
+    let r = call(&h, "add_node", json!({"kind": "video", "id": "raw", "params": {"file": "ramp.mov"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "stack", "id": "edit"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    // The #12 repro: placed at 75, it starts at source frame 0.
+    let r = call(&h, "add_layer", json!({"stack": "edit", "source": {"kind": "video", "id": "b", "params": {"file": "ramp.mov"}}, "start": 75, "end": 180})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(frame(&h, "edit", 75).await, frame(&h, "raw", 0).await, "stack 75 shows source frame 0");
+    assert_eq!(frame(&h, "edit", 179).await, frame(&h, "raw", 104).await, "stack 179 shows source frame 104");
+    assert_ne!(frame(&h, "edit", 75).await, frame(&h, "raw", 75).await);
+
+    // source_in starts partway in.
+    let r = call(&h, "add_layer", json!({"stack": "edit", "front": true, "source": {"kind": "video", "id": "c", "params": {"file": "ramp.mov"}}, "start": 20, "end": 60, "source_in": 30})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(frame(&h, "edit", 20).await, frame(&h, "raw", 30).await, "source_in 30 at the window start");
+
+    // Past the clip's end there is nothing, not a held frame.
+    let empty = frame(&h, "raw", 150).await;
+    assert!(empty.pixels().all(|p| p[3] == 0), "transparent after the last frame");
+    assert!(frame(&h, "raw", 119).await.pixels().all(|p| p[3] == 255), "the last frame still shows");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_names_media_that_runs_out_inside_its_strip() {
+    let h = start().await;
+    ramp_clip(&h);
+    let r = call(&h, "add_node", json!({"kind": "stack", "id": "edit"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_layer", json!({"stack": "edit", "source": {"kind": "video", "id": "v", "params": {"file": "ramp.mov", "input_transfer": "rec709", "input_gamut": "rec709"}}, "start": 30, "end": 170})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "check", json!({"node": "edit"})).await;
+    let report: Json = serde_json::from_str(&text(&r)).unwrap();
+    let ended = report["issues"].as_array().unwrap().iter().find(|i| i["kind"] == "source_ended").unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(ended["frame"], 150, "30 + 120 frames");
+    assert!(ended["message"].as_str().unwrap().contains("until 170"), "{ended}");
+    assert!(
+        !report["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "frozen" && i["frame"].as_i64().unwrap() >= 149),
+        "the empty end is explained by source_ended, not reported as frozen: {report}"
+    );
+
+    // A window starting before the media is reported too.
+    let strip = report["issues"].as_array().unwrap().iter().find(|i| i["kind"] == "source_ended").unwrap()["element"].as_str().unwrap().to_string();
+    let id = strip.rsplit('(').next().unwrap().trim_end_matches(')').to_string();
+    let r = call(&h, "set_time_range", json!({"node": id, "start": 10, "end": 150, "offset": 30})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "check", json!({"node": "edit"})).await;
+    let report: Json = serde_json::from_str(&text(&r)).unwrap();
+    let kinds: Vec<&str> = report["issues"].as_array().unwrap().iter().filter_map(|i| i["kind"].as_str()).collect();
+    assert!(kinds.contains(&"source_not_started") && !kinds.contains(&"source_ended"), "{kinds:?}");
+}
+
+#[tokio::test]
+async fn set_time_range_keeps_the_offset_when_trimming_and_starts_media_at_start() {
+    let h = start().await;
+    let r = call(&h, "add_node", json!({"kind": "solid", "id": "s"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let time = |h: &Harness| h.session.lock().project().nodes["s"].time.unwrap();
+    let r = call(&h, "set_time_range", json!({"node": "s", "start": 40, "end": 90})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(time(&h).offset, 40, "a new range starts its media at start");
+    let r = call(&h, "set_time_range", json!({"node": "s", "start": 50, "end": 90})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!((time(&h).start, time(&h).offset), (50, 40), "trimming keeps the offset");
+}
+
+#[tokio::test]
+async fn inline_keyframes_need_no_ids() {
+    let h = start().await;
+    let keys = json!({"keys": [{"frame": 0, "value": [-20, 0]}, {"frame": 9, "value": [20, 0], "interp": "bezier"}]});
+    let r = call(&h, "apply_batch", json!({"commands": [
+        {"op": "add_node", "kind": "solid", "id": "s"},
+        {"op": "add_node", "kind": "transform", "id": "t", "inputs": {"source": "s"}, "params": {"translate": keys}}
+    ]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "transform", "id": "u", "inputs": {"source": "s"}, "params": {"translate": keys}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "set_params", json!({"node": "u", "params": {"rotate": {"keys": [{"frame": 0, "value": 0}, {"frame": 5, "value": 90}]}}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let s = h.session.lock();
+    for (node, param) in [("t", "translate"), ("u", "translate"), ("u", "rotate")] {
+        let keys = s.project().nodes[node].params[param].keys();
+        assert_eq!(keys.len(), 2, "{node}.{param}");
+        assert!(keys.iter().all(|k| k.id.starts_with("k_")), "ids generated: {keys:?}");
+    }
+    assert_eq!(s.project().nodes["t"].param_at("translate", 9.0).unwrap().as_vec2(), Some([20.0, 0.0]));
 }

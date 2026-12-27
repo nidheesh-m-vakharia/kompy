@@ -305,6 +305,28 @@ impl VideoDecoder {
     }
 }
 
+/// The first and last frame numbers of the files matching a sequence
+/// pattern (a full path), if any exist.
+pub fn sequence_range(pattern: &Path) -> Option<(i64, i64)> {
+    let name = pattern.file_name()?.to_str()?;
+    let (prefix, suffix) = if let Some(i) = name.find('%') {
+        let rest = &name[i + 1..];
+        let d = rest.find('d')?;
+        (&name[..i], &rest[d + 1..])
+    } else {
+        let i = name.find('#')?;
+        let n = name[i..].chars().take_while(|c| *c == '#').count();
+        (&name[..i], &name[i + n..])
+    };
+    let dir = pattern.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let frames = std::fs::read_dir(dir).ok()?.filter_map(|e| {
+        let f = e.ok()?.file_name().into_string().ok()?;
+        let digits = f.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse::<i64>().ok())?
+    });
+    frames.fold(None, |r, n| Some(r.map_or((n, n), |(a, b): (i64, i64)| (a.min(n), b.max(n)))))
+}
+
 /// Expands an image-sequence pattern for one frame number. Supports printf
 /// style (`shot.%04d.png`, `%d`) and hashes (`shot.####.exr`).
 pub fn sequence_path(pattern: &str, frame: i64) -> Result<String> {

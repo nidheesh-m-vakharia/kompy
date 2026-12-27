@@ -20,10 +20,14 @@ pub struct AddLayerArg {
     /// The stack to add it to (id or name).
     pub stack: String,
     /// First and last-plus-one frame on the stack's clock (default: always).
+    /// Media (video, image sequences) plays from its first frame at `start`.
     #[serde(default)]
     pub start: Option<i64>,
     #[serde(default)]
     pub end: Option<i64>,
+    /// Media frame to show at `start` (default 0), to begin partway in.
+    #[serde(default)]
+    pub source_in: Option<i64>,
     /// Fades in seconds at the window's ends (default 0).
     #[serde(default)]
     pub fade_in: Option<f64>,
@@ -45,9 +49,9 @@ pub struct AddLayerArg {
 
 #[tool_router(router = stack_router, vis = "pub(crate)")]
 impl KompyServer {
-    #[tool(description = "Add one animated element to a stack in a single call (one undo step): the source node, a transform for its entrance (pop and/or slide), a strip with its time window and fades, connected as a layer of `stack` (behind the others, or in front with front: true). Returns the ids it created.")]
+    #[tool(description = "Add one animated element to a stack in a single call (one undo step): the source node, a transform for its entrance (pop and/or slide), a strip with its time window and fades, connected as a layer of `stack` (behind the others, or in front with front: true). Media plays from its first frame at `start` (or from source_in). Returns the ids it created.")]
     async fn add_layer(&self, Parameters(a): Parameters<AddLayerArg>, peer: Peer<RoleServer>) -> ToolResult {
-        let (stack_id, existing, fps, start_s) = {
+        let (stack_id, existing, start_s) = {
             let s = self.session.lock();
             let p = s.project();
             let Some(stack) = p.find(&a.stack).filter(|n| n.kind == "stack") else {
@@ -57,7 +61,7 @@ impl KompyServer {
                 stack.inputs.iter().filter_map(|(k, l)| k.strip_prefix("layers.")?.parse().ok().map(|i: usize| (i, l.node.clone()))).collect();
             layers.sort();
             let fps = p.settings.frame_rate.as_f64().max(1.0);
-            (stack.id.clone(), layers, fps, a.start.unwrap_or(0) as f64 / fps)
+            (stack.id.clone(), layers, a.start.unwrap_or(0) as f64 / fps)
         };
         let src = a.source;
         let mut params = BTreeMap::new();
@@ -93,9 +97,12 @@ impl KompyServer {
             .filter_map(|(k, v)| v.map(|v| (k.to_string(), Param::Static(Value::Number(v)))))
             .collect();
         cmds.push(Command::AddNode { kind: "strip".into(), id: Some(strip_id.clone()), name: None, position: None, params: fades, inputs: BTreeMap::from([("source".into(), top)]) });
-        if a.start.is_some() || a.end.is_some() {
+        if a.start.is_some() || a.end.is_some() || a.source_in.is_some() {
             let dur = self.session.lock().project().settings.duration as i64;
-            let time = kompy_core::TimeRange { start: a.start.unwrap_or(0), end: a.end.unwrap_or(dur), offset: 0 };
+            let start = a.start.unwrap_or(0);
+            // The strip's offset is where media frame 0 lands on the stack.
+            let offset = start - a.source_in.unwrap_or(0);
+            let time = kompy_core::TimeRange { start, end: a.end.unwrap_or(dur), offset };
             cmds.push(Command::SetTimeRange { node: strip_id.clone(), time: Some(time) });
         }
         if a.front {

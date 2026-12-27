@@ -240,6 +240,9 @@ pub fn apply(project: &mut Project, catalog: &Catalog, cmd: &Command, out: &mut 
             };
             for (pname, value) in params {
                 let mut value = value.clone();
+                if let Param::Animated { keys } = value.base_mut() {
+                    prepare_keys(keys);
+                }
                 hex_colors(catalog, &node, pname, &mut value);
                 check_param(catalog, &node, pname, &value)?;
                 node.params.insert(pname.clone(), value);
