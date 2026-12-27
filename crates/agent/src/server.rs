@@ -552,7 +552,7 @@ impl KompyServer {
         }))
     }
 
-    #[tool(description = "Read one node: its params (static values or keyframes), inputs, time range, its kind's schema, and which nodes read from it.")]
+    #[tool(description = "Read one node: its params (static values or keyframes), inputs, time range, its kind's schema, and which nodes read from it. Media nodes also report input_color; video nodes the state of the viewer's scrubbing proxy (none, building, ready, failed), which exports never use.")]
     async fn get_node(&self, Parameters(a): Parameters<NodeArg>) -> ToolResult {
         let s = self.session.lock();
         let p = s.project();
@@ -568,7 +568,13 @@ impl KompyServer {
             Ok(c) => c.to_json(),
             Err(e) => json!({"error": format!("{e:#}")}),
         });
-        ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id), "expressions": expressions, "input_color": color}))
+        // Video: the viewer's scrubbing proxy (exports always read the original).
+        let proxy = (n.kind == "video")
+            .then(|| n.param_at("file", 0.0).and_then(|v| v.as_str().map(String::from)).filter(|f| !f.is_empty()))
+            .flatten()
+            .zip(s.dir())
+            .map(|(file, dir)| json!(kompy_media::proxy::state(dir, &kompy_render::resolve_media(Some(dir), &file))));
+        ok_json(json!({"node": n, "kind": spec, "downstream": p.downstream_links(&n.id), "expressions": expressions, "input_color": color, "proxy": proxy}))
     }
 
     #[tool(description = "Read the timeline: frame rate, duration, each node's time range (layer timing) and keyframes per animated param.")]

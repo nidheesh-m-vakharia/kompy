@@ -282,7 +282,7 @@ impl Renderer {
                 let chain = node.inputs.contains_key("mask");
                 Ok(Host { extra: vec![("chain", Extra::Num(chain as i32 as f64))], sig: chain as u64, ..Default::default() })
             }
-            Source::Video => self.video_frame(dir, node, values, frame).with_context(what),
+            Source::Video => self.video_frame(dir, node, values, frame, scale, out).with_context(what),
             Source::Sequence => {
                 let pattern = param_str(values, "file");
                 if pattern.is_empty() {
@@ -323,7 +323,7 @@ impl Renderer {
         }
     }
 
-    fn video_frame(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>, frame: i64) -> Result<Host> {
+    fn video_frame(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>, frame: i64, scale: f32, out: (u32, u32)) -> Result<Host> {
         let file = param_str(values, "file");
         if file.is_empty() {
             bail!("no file set");
@@ -345,6 +345,33 @@ impl Renderer {
         }
         let src = src as u64;
         let color = resolve_color(values, dec.info.color());
+        let size = [dec.info.width as f32, dec.info.height as f32];
+        let mut extra = color_extra(color);
+        extra.push(("media_size", Extra::Vec2(size)));
+        // The viewer reads a proxy when it has the pixels this view needs.
+        let proxy = match dir {
+            Some(d) if self.use_proxies && kompy_media::proxy::wants_proxy(&dec.info) => {
+                let need = shown_size(values, size, out, scale);
+                kompy_media::proxy::ensure(d, &path, &dec.info)
+                    .filter(|p| src < p.frames && p.width as f32 >= need[0] - 0.5 && p.height as f32 >= need[1] - 0.5)
+            }
+            _ => None,
+        };
+        if let Some(p) = proxy {
+            let key = hash_of(|h| (&p.dir, src).hash(h));
+            let tex = match cache_get(&self.host.video_frames, key) {
+                Some(t) => t,
+                None => {
+                    let img = p.frame(src)?;
+                    let tex = Arc::new(self.upload_rgba8(img.width(), img.height(), img.as_raw()));
+                    cache_put(&mut self.host.video_frames, key, tex.clone(), 6);
+                    tex
+                }
+            };
+            self.stats.proxy_frames += 1;
+            return Ok(Host { tex: Some(tex), extra, sig: hash_of(|h| (key, color).hash(h)), ..Default::default() });
+        }
+        let dec = self.host.videos.get_mut(&path).unwrap();
         let key = hash_of(|h| (&path, modified, src).hash(h));
         let tex = match cache_get(&self.host.video_frames, key) {
             Some(t) => t,
@@ -355,7 +382,7 @@ impl Renderer {
                 tex
             }
         };
-        Ok(Host { tex: Some(tex), extra: color_extra(color), sig: hash_of(|h| (key, color).hash(h)), ..Default::default() })
+        Ok(Host { tex: Some(tex), extra, sig: hash_of(|h| (key, color).hash(h)), ..Default::default() })
     }
 
     fn load_image_tex(&mut self, dir: Option<&Path>, node: &Node, values: &BTreeMap<String, Value>) -> Result<(PathBuf, Arc<Tex>, Detected)> {
@@ -375,6 +402,19 @@ impl Renderer {
         let m = &self.media[&path];
         Ok((path.clone(), m.tex.clone(), m.color))
     }
+}
+
+/// How many output pixels a video's frame covers (width, height), the way
+/// the video shader places it: fit, fill, stretch or none (1:1).
+fn shown_size(values: &BTreeMap<String, Value>, src: [f32; 2], out: (u32, u32), scale: f32) -> [f32; 2] {
+    let (ow, oh) = (out.0 as f32, out.1 as f32);
+    let k = match enum_index(values, "fit", &["fit", "fill", "stretch", "none"]) {
+        0 => (ow / src[0]).min(oh / src[1]),
+        1 => (ow / src[0]).max(oh / src[1]),
+        2 => return [ow, oh],
+        _ => scale,
+    };
+    [src[0] * k, src[1] * k]
 }
 
 /// The color space a media node decodes from: its `input_transfer` and

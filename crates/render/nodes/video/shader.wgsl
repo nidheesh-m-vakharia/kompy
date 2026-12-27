@@ -1,10 +1,12 @@
-// in_media holds the decoded frame (straight alpha, encoded RGB); the host
-// resolves its color space into P.media_transfer / P.media_gamut.
+// in_media holds the decoded frame (straight alpha, encoded RGB), or its
+// smaller proxy; P.media_size is the original's size, so both land in the
+// same place. The host resolves the color space into P.media_transfer /
+// P.media_gamut.
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!in_bounds(id)) { return; }
-    let src = vec2<f32>(textureDimensions(in_media));
+    let src = P.media_size;
     var s = P.size / src;
     if (P.fit == 0) { s = vec2<f32>(min(s.x, s.y)); }
     else if (P.fit == 1) { s = vec2<f32>(max(s.x, s.y)); }

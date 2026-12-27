@@ -388,8 +388,16 @@ this.
 4. **Text shaping quality.** cosmic-text covers shaping and fallback; complex
    typography is out of scope.
 5. **Real-time video decode.** One ffmpeg process per video node with
-   VideoToolbox; seeking restarts the process, so scrubbing backwards is
-   slower than playback.
+   VideoToolbox; seeking restarts the process. Mitigated two ways. Footage
+   larger than 1080p gets a viewer proxy (`kompy_media::proxy`): a JPEG
+   sequence at most 1280 px on its long edge, built in the background into
+   `.cache/proxies/`, keyed by the source's path, size and mtime, so any
+   frame decodes without ffmpeg. Only the viewer's renderer reads proxies
+   (`Renderer::set_use_proxies`), and only when they have the pixels the
+   view needs; exports, agent frames and checks always read the original.
+   4K long-GOP H.264 scrubs backward at over 200 fps. Without a proxy,
+   stepping backward decodes a run of frames before the target into the
+   cache, so a step back costs a cache hit, not an ffmpeg restart.
 6. **Single platform first.** macOS on Apple Silicon is the target; code
    avoids macOS-only APIs outside the GPUI platform crate and the socket path.
 

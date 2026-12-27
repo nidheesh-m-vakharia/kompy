@@ -87,3 +87,17 @@ fn sequence_patterns_expand() {
     assert_eq!(sequence_path("a/shot_####.exr", 3).unwrap(), "a/shot_0003.exr");
     assert!(sequence_path("shot.png", 1).is_err());
 }
+
+#[test]
+fn stepping_backward_reuses_one_decode_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = make_clip(dir.path());
+    let mut dec = VideoDecoder::open(&clip).unwrap();
+    dec.frame(40).unwrap();
+    let before = dec.spawns();
+    // One frame back at a time, the way a person scrubs backward.
+    for n in (20..40).rev() {
+        assert_frame(&mut dec, n, &clip, dir.path());
+    }
+    assert!(dec.spawns() - before <= 2, "20 steps back took {} ffmpeg starts", dec.spawns() - before);
+}

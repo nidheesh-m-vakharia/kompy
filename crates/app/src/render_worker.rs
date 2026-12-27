@@ -23,6 +23,8 @@ pub struct Frame {
     pub height: u32,
     pub render_ms: f32,
     pub nodes_rendered: usize,
+    /// Some video came from its proxy (see kompy_media::proxy).
+    pub proxy: bool,
 }
 
 pub enum Response {
@@ -38,7 +40,10 @@ impl RenderWorker {
     /// Starts the worker on the window's shared device. Returns the worker and
     /// the stream of responses for the UI to await.
     pub fn start(gpu: Gpu) -> anyhow::Result<(Self, UnboundedReceiver<Response>)> {
-        let renderer = Renderer::new(gpu.clone())?;
+        let mut renderer = Renderer::new(gpu.clone())?;
+        // The viewer scrubs heavy footage through proxies; exports and
+        // agents use their own renderers, which always read originals.
+        renderer.set_use_proxies(true);
         let (tx, rx) = crossbeam_channel::unbounded::<Request>();
         let (out_tx, out_rx) = unbounded();
         std::thread::Builder::new()
@@ -88,6 +93,7 @@ fn run(gpu: Gpu, mut renderer: Renderer, rx: crossbeam_channel::Receiver<Request
                     height: h,
                     render_ms: t.elapsed().as_secs_f32() * 1000.0,
                     nodes_rendered: renderer.stats.nodes_rendered,
+                    proxy: renderer.stats.proxy_frames > 0,
                 })
             }
             Err(e) => Response::Error { message: format!("{e:#}") },

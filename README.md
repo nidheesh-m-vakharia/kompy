@@ -45,6 +45,11 @@ show each layer's window and the playhead in the canvas.
   can carry a JavaScript expression, After Effects style, with deterministic
   `wiggle`, `noise` and `random`. See docs/expressions.md.
 
+**Proxies:** footage larger than 1080p gets a small JPEG proxy, built in
+the background into the project's `.cache/`, so the viewer scrubs 4K
+smoothly in either direction. The viewer shows "proxy" while it uses one;
+exports and agent frames always read the original.
+
 **Rendering:** wgpu compute shaders, premultiplied alpha, 16-bit float by
 default (32-bit optional).
 
