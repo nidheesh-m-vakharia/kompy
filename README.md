@@ -129,6 +129,25 @@ and WebP sequences; animated GIF. Settings for size, frame rate, quality or
 bitrate, bit depth, chroma subsampling and alpha, validated before anything
 starts. Hardware encoders (VideoToolbox) are used when available.
 
+## Install
+
+On macOS (Apple Silicon), one command builds and installs Kompy from
+source:
+
+```
+curl -fsSL https://raw.githubusercontent.com/nidheesh-m-vakharia/kompy/main/scripts/install.sh | bash
+```
+
+It installs anything the build needs that is missing (Rust through rustup;
+ffmpeg and librsvg through Homebrew), keeps a clone in
+`~/.local/share/kompy/src`, and puts `Kompy.app` in `/Applications` and the
+`kompy` CLI in `~/.local/bin`. The first build takes a few minutes. Run the
+same command again to update. To uninstall, delete
+`/Applications/Kompy.app`, `~/.local/bin/kompy` and `~/.local/share/kompy`.
+
+From a checkout, `scripts/install-macos.sh` does the build-and-install step
+alone.
+
 ## Build and run
 
 Requires Rust 1.100+ and `ffmpeg`/`ffprobe` on `PATH` (for video input and
