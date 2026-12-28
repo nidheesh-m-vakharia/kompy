@@ -646,6 +646,14 @@ impl Workspace {
     /// empty project adopts the first file's size (and a video's frame rate
     /// and length). Probing runs off the UI thread.
     pub fn import_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // Timelines (.otio) come in as stacks; the rest as media nodes.
+        let (timelines, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| crate::otio_ui::is_otio(p));
+        for t in &timelines {
+            self.import_timeline(t, cx);
+        }
+        if paths.is_empty() {
+            return;
+        }
         let empty = self.project.nodes.is_empty();
         let task = cx.background_executor().spawn(async move {
             paths
@@ -1014,6 +1022,7 @@ impl Workspace {
             .on_action(cx.listener(|ws, _: &RippleDelete, _, cx| ws.ripple_delete_strip(cx)))
             .on_action(cx.listener(|ws, _: &ReverseStrip, _, cx| ws.reverse_strip(cx)))
             .on_action(cx.listener(|ws, _: &FreezeFrame, _, cx| ws.freeze_at_playhead(cx)))
+            .on_action(cx.listener(|ws, _: &ExportTimeline, _, cx| ws.export_timeline(cx)))
             .on_action(cx.listener(|ws, _: &FirstFrame, _, cx| ws.set_frame(0, cx)))
             .on_action(cx.listener(|ws, _: &LastFrame, _, cx| ws.set_frame(i64::MAX, cx)))
             .on_action(cx.listener(|ws, _: &ViewerFit, _, cx| {

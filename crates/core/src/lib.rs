@@ -8,6 +8,7 @@ pub mod command;
 pub mod edit;
 pub mod file;
 pub mod model;
+pub mod otio;
 pub mod policy;
 pub mod session;
 pub mod spec;

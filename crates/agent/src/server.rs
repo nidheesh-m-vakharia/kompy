@@ -30,6 +30,8 @@ mod asset_tools;
 mod stack_tools;
 #[path = "edit_tools.rs"]
 mod edit_tools;
+#[path = "timeline_tools.rs"]
+mod timeline_tools;
 #[path = "track_tools.rs"]
 mod track_tools;
 #[path = "layout_tools.rs"]
@@ -423,7 +425,7 @@ impl KompyServer {
 
     /// Shares background jobs (e.g. with the app's export and tracking UI).
     pub fn with_jobs(session: SharedSession, render: RenderFn, jobs: Jobs) -> Self {
-        Self { session, render, exports: jobs.exports, tracks: jobs.tracks, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() + Self::text_router() + Self::asset_router() + Self::stack_router() + Self::track_router() + Self::edit_router() }
+        Self { session, render, exports: jobs.exports, tracks: jobs.tracks, tool_router: Self::tool_router() + Self::layout_router() + Self::collab_router() + Self::audio_router() + Self::expression_router() + Self::fx_router() + Self::text_router() + Self::asset_router() + Self::stack_router() + Self::track_router() + Self::edit_router() + Self::timeline_router() }
     }
 
     pub(crate) fn session(&self) -> &SharedSession {

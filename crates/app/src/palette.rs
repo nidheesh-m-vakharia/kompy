@@ -43,6 +43,7 @@ fn groups(ws: &Workspace) -> Vec<(String, Vec<Entry>)> {
                 e("Ripple delete strip (Shift-Delete)", "trash", Box::new(RippleDelete)),
                 e("Reverse strip", "rewind", Box::new(ReverseStrip)),
                 e("Freeze frame at playhead", "pause", Box::new(FreezeFrame)),
+                e("Export timeline (OTIO)", "export", Box::new(ExportTimeline)),
                 e("Select all", "checkmark", Box::new(SelectAll)),
                 e("Connect selection to viewer", "eye", Box::new(ConnectViewer)),
             ],

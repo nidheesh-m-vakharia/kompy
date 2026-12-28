@@ -34,6 +34,13 @@ speed with reverse, freeze frames and keyframed speed ramps, each one undo
 step, from the app or MCP (`split_strip`, `ripple_delete`, `ripple_trim`,
 `slip_strip`, `roll_cut`, `set_speed`, `reverse_strip`, `freeze_frame`).
 
+**Exchange with editing apps:** OpenTimelineIO (`.otio`) import and
+export. Import (Cmd-I, drag-and-drop, or `import_timeline`) turns a cut
+from Resolve, Premiere or Final Cut into a stack: clips as strips (higher
+tracks in front), dissolves as fades, speed changes, markers and audio
+tracks. Export (palette, or `export_timeline`) writes a stack back out.
+Anything that cannot be carried over is listed, not dropped.
+
 **Timeline on the graph:** a strip puts a source on its stack's clock (time
 window, fades); a stack layers strips, `layers.0` in front, on a clock of its
 own. Feed a stack into another stack through a strip and it plays as footage:

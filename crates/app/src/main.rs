@@ -10,6 +10,7 @@ mod edit_ui;
 mod effects_panel;
 mod export_ui;
 mod graph;
+mod otio_ui;
 mod inspector;
 mod palette;
 mod perf;

@@ -34,6 +34,7 @@ actions!(
         RippleDelete,
         ReverseStrip,
         FreezeFrame,
+        ExportTimeline,
     ]
 );
 
