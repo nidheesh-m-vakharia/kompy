@@ -357,7 +357,20 @@ project and returns a batch of ordinary commands, so it is one undo step
 from the app (S, Shift-Delete, palette; Alt-drag a bar to slip or an edge
 to roll, Shift-drag an edge to ripple-trim) or MCP. Ripples move later
 strips on the same stack and, on a top-level stack, markers and free
-audio clips; keyframes are not moved. So a stack fed into another stack through a strip is
+audio clips; keyframes are not moved.
+
+OpenTimelineIO (`kompy_core::otio`) maps onto the same model. Import makes
+one stack: each clip a strip of a media node (one node per file), video
+tracks front to back from the top, a dissolve as a fade-in on the incoming
+strip over the outgoing one, `LinearTimeWarp` as speed, clip, track and
+timeline markers as project markers (clip times converted to timeline
+time; media timecode starts are subtracted), audio tracks as audio clips;
+an empty project takes the timeline's frame rate. Export groups a stack's
+strips into non-overlapping tracks (a strip fading in over a track's last
+clip becomes a dissolve, cut at the middle of the overlap) and adds the
+project's audio clips and markers for a top-level stack. Both return a
+report of what could not be carried (other effects and transitions,
+nested stacks, Kompy-only sources), and import is one undo step. So a stack fed into another stack through a strip is
 footage there. Moving that strip (start, end and offset together) or trimming
 it (start or end alone) never changes the inner stack's strips. Grouping is
 a stack inside a stack.

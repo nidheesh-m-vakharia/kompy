@@ -172,18 +172,19 @@ fn build(source: &Path, info: &VideoInfo, dir: &Path, prefix: &str) -> Result<()
     }
     let meta = serde_json::to_string(&Proxy { dir: PathBuf::new(), frames, width: w, height: h })?;
     kompy_core::file::write_atomic(&tmp.join("proxy.json"), meta.as_bytes()).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let _ = std::fs::remove_dir_all(dir);
-    std::fs::rename(&tmp, dir).with_context(|| format!("moving the proxy into {}", dir.display()))?;
-    // Older versions of this source are stale now.
+    // Older versions of this source are stale: remove them before the new
+    // one appears, so a ready proxy never has a stale sibling.
     if let Some(parent) = dir.parent() {
         for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
             let p = e.path();
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-            if p != dir && name.starts_with(prefix) && !name.ends_with(".partial") {
+            if p != dir && p != tmp && name.starts_with(prefix) && !name.ends_with(".partial") {
                 let _ = std::fs::remove_dir_all(&p);
             }
         }
     }
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::rename(&tmp, dir).with_context(|| format!("moving the proxy into {}", dir.display()))?;
     Ok(())
 }
 

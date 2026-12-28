@@ -997,3 +997,105 @@ async fn editorial_tools_edit_strips_in_one_undo_step_each() {
     let r = call(&h, "set_speed", json!({"strip": "b", "speed": 40})).await;
     assert!(is_err(&r) && text(&r).contains("-16 to 16"), "{}", text(&r));
 }
+
+/// The Resolve-style sample (fixtures/resolve_3track.otio) with its media:
+/// a 120-frame lossless 24 fps clip whose brightness changes every frame,
+/// and a music file.
+fn otio_project(h: &Harness) -> std::path::PathBuf {
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let run = |args: &[&str], out: &str| {
+        let ok = std::process::Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).arg(dir.join(out)).status().expect("ffmpeg must be installed");
+        assert!(ok.success());
+    };
+    run(&["-f", "lavfi", "-i", "color=c=black:s=32x18:r=24:d=5", "-vf", "geq=lum='2*N':cb=128:cr=128", "-c:v", "png"], "media/ramp.mov");
+    run(&["-f", "lavfi", "-i", "sine=f=440:d=10"], "media/score.wav");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/resolve_3track.otio"), dir.join("cut.otio")).unwrap();
+    dir
+}
+
+/// A stack's strips front to back: (start, end, source frame at start, speed, fade-in s).
+fn strips_of(h: &Harness, stack: &str) -> Vec<(i64, i64, i64, f64, f64)> {
+    let s = h.session.lock();
+    let p = s.project();
+    let st = &p.nodes[stack];
+    let mut layers: Vec<(usize, &kompy_core::Node)> = st.inputs.iter().filter_map(|(k, l)| Some((k.strip_prefix("layers.")?.parse().ok()?, &p.nodes[&l.node]))).collect();
+    layers.sort_by_key(|(i, _)| *i);
+    layers
+        .into_iter()
+        .map(|(_, n)| {
+            let t = n.time.unwrap();
+            (t.start, t.end, n.strip_source_frame(t.start), n.strip_speed(t.start), n.param_at("fade_in", 0.0).and_then(|v| v.as_f64()).unwrap_or(0.0))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_a_resolve_cut_and_round_trips_it_through_otio() {
+    let h = start().await;
+    otio_project(&h);
+    let before = h.session.lock().history().len();
+    let r = call(&h, "import_timeline", json!({"file": "cut.otio"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    assert_eq!(h.session.lock().history().len(), before + 1, "one undo step");
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    let stack = v["stack"].as_str().unwrap().to_string();
+    let report = v["not_imported"].to_string();
+    assert!(report.contains("Glow"), "the unsupported effect is listed: {report}");
+
+    {
+        let s = h.session.lock();
+        let p = s.project();
+        assert_eq!(p.settings.frame_rate, kompy_core::Rational::new(24, 1), "an empty project takes the timeline's rate");
+        assert_eq!(p.nodes.values().filter(|n| n.kind == "video").count(), 1, "one media node for the shared file");
+        assert_eq!(p.markers["Beat_1"].frame, 24);
+        assert_eq!(p.markers["Logo"].frame, 58, "a clip marker lands on the timeline");
+        let a = &p.audio[0];
+        assert_eq!((a.start, a.source_in, a.source_out, a.role.name()), (0, 1.0, Some(8.0), "music"));
+    }
+    // Front to back: V2's clip, then V1's C, B (dissolving in), A.
+    assert_eq!(
+        strips_of(&h, &stack),
+        vec![(64, 84, 5, 1.0, 0.0), (132, 168, 0, 0.5, 0.0), (36, 108, 18, 1.0, 1.0), (0, 60, 10, 1.0, 0.0)]
+    );
+
+    // It plays the same cut: the source frame on screen at the cut points.
+    let r = call(&h, "add_node", json!({"kind": "video", "id": "raw", "params": {"file": "media/ramp.mov"}})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    for (at, src) in [(20, 30), (61, 43), (70, 11), (90, 72), (140, 4), (150, 9)] {
+        assert_eq!(frame(&h, &stack, at).await, frame(&h, "raw", src).await, "timeline frame {at} shows source frame {src}");
+    }
+    assert!(frame(&h, &stack, 120).await.pixels().all(|p| p[3] == 0), "the gap is empty");
+
+    // Round trip: export, import again, same clips, in/out points and markers.
+    let r = call(&h, "export_timeline", json!({"stack": stack, "output": "out/round.otio"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "import_timeline", json!({"file": "out/round.otio"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let v: Json = serde_json::from_str(&text(&r)).unwrap();
+    let again = v["stack"].as_str().unwrap().to_string();
+    assert_eq!(strips_of(&h, &again), strips_of(&h, &stack), "clip order, windows, in points, speed and dissolves survive");
+    let s = h.session.lock();
+    let p = s.project();
+    assert_eq!(p.markers.get("Beat_1_2").map(|m| m.frame), Some(24));
+    assert_eq!(p.markers.get("Logo_2").map(|m| m.frame), Some(58));
+    assert_eq!(p.audio.len(), 2, "the re-import brings the audio clip back");
+    assert_eq!((p.audio[1].start, p.audio[1].source_in, p.audio[1].source_out), (0, 1.0, Some(8.0)), "with the same placement and trim");
+}
+
+#[tokio::test]
+async fn timeline_tools_explain_bad_input() {
+    let h = start().await;
+    let dir = h.session.lock().dir().unwrap().to_path_buf();
+    std::fs::write(dir.join("not.otio"), r#"{"hello": 1}"#).unwrap();
+    let r = call(&h, "import_timeline", json!({"file": "not.otio"})).await;
+    assert!(is_err(&r) && text(&r).contains("not an OTIO document"), "{}", text(&r));
+    let r = call(&h, "import_timeline", json!({"file": "/etc/hosts"})).await;
+    assert!(is_err(&r), "outside the project is refused: {}", text(&r));
+    let r = call(&h, "export_timeline", json!({"stack": "nope", "output": "x.otio"})).await;
+    assert!(is_err(&r) && text(&r).contains("not a stack"), "{}", text(&r));
+    let r = call(&h, "add_node", json!({"kind": "stack", "id": "st"})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let r = call(&h, "export_timeline", json!({"stack": "st", "output": "x.txt"})).await;
+    assert!(is_err(&r) && text(&r).contains(".otio"), "{}", text(&r));
+}
