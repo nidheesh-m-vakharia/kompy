@@ -948,3 +948,52 @@ async fn inline_keyframes_need_no_ids() {
     }
     assert_eq!(s.project().nodes["t"].param_at("translate", 9.0).unwrap().as_vec2(), Some([20.0, 0.0]));
 }
+
+#[tokio::test]
+async fn editorial_tools_edit_strips_in_one_undo_step_each() {
+    let h = start().await;
+    let r = call(&h, "apply_batch", json!({"commands": [
+        {"op": "set_settings", "settings": {"duration": 100}},
+        {"op": "add_node", "kind": "solid", "id": "src"},
+        {"op": "add_node", "kind": "stack", "id": "edit"},
+        {"op": "add_node", "kind": "strip", "id": "a", "inputs": {"source": "src"}},
+        {"op": "set_time_range", "node": "a", "time": {"start": 0, "end": 40, "offset": 0}},
+        {"op": "connect", "from": "a", "to": "edit", "port": "layers"},
+        {"op": "add_node", "kind": "strip", "id": "b", "inputs": {"source": "src"}},
+        {"op": "set_time_range", "node": "b", "time": {"start": 40, "end": 80, "offset": 40}},
+        {"op": "connect", "from": "b", "to": "edit", "port": "layers"}
+    ]})).await;
+    assert!(!is_err(&r), "{}", text(&r));
+    let time = |h: &Harness, id: &str| h.session.lock().project().nodes[id].time.unwrap();
+    let steps = |h: &Harness| h.session.lock().history().len();
+
+    for (tool, args) in [
+        ("split_strip", json!({"strip": "a", "frame": 20})),
+        ("slip_strip", json!({"strip": "b", "frames": 5})),
+        ("roll_cut", json!({"strip": "a", "frame": 15})),
+        ("set_speed", json!({"strip": "b", "speed": 0.5})),
+        ("reverse_strip", json!({"strip": "b"})),
+        ("freeze_frame", json!({"strip": "b", "frame": 60})),
+        ("ripple_trim", json!({"strip": "b", "edge": "end", "frame": 70})),
+        ("ripple_delete", json!({"strip": "a"})),
+    ] {
+        let before = steps(&h);
+        let r = call(&h, tool, args).await;
+        assert!(!is_err(&r), "{tool}: {}", text(&r));
+        assert_eq!(steps(&h), before + 1, "{tool} is one undo step");
+    }
+    let s = h.session.lock();
+    assert!(!s.project().nodes.contains_key("a"), "ripple deleted");
+    drop(s);
+    assert_eq!(time(&h, "b").start, 25, "b moved up by a's 15 frames");
+
+    // Mistakes explain themselves.
+    let r = call(&h, "split_strip", json!({"strip": "b", "frame": 500})).await;
+    assert!(is_err(&r) && text(&r).contains("not inside"), "{}", text(&r));
+    let r = call(&h, "roll_cut", json!({"strip": "src", "frame": 3})).await;
+    assert!(is_err(&r) && text(&r).contains("work on strips"), "{}", text(&r));
+    let r = call(&h, "ripple_trim", json!({"strip": "b", "edge": "middle", "frame": 3})).await;
+    assert!(is_err(&r) && text(&r).contains("\"start\" or \"end\""), "{}", text(&r));
+    let r = call(&h, "set_speed", json!({"strip": "b", "speed": 40})).await;
+    assert!(is_err(&r) && text(&r).contains("-16 to 16"), "{}", text(&r));
+}

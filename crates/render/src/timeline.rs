@@ -11,7 +11,8 @@ use super::{Rendered, RenderRequest, Renderer, Tex, working_format};
 
 impl Renderer {
     /// A strip: transparent outside its time range; inside, its source at
-    /// `frame - offset`, faded by its opacity and fade-in/out.
+    /// `Node::strip_source_frame` (offset and speed), faded by its opacity
+    /// and fade-in/out.
     pub(super) fn eval_strip(
         &mut self,
         req: &RenderRequest,
@@ -25,7 +26,7 @@ impl Renderer {
         if !node.visible_at(req.frame) || link.is_none() {
             return self.transparent(w, h, precision, encoder);
         }
-        let local = node.time.map_or(req.frame, |t| req.frame - t.offset);
+        let local = node.strip_source_frame(req.frame);
         visiting.push(node.id.clone());
         let source = self.eval(&RenderRequest { frame: local, ..*req }, &link.unwrap(), encoder, visiting);
         visiting.pop();

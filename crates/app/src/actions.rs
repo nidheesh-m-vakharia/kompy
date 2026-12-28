@@ -30,6 +30,10 @@ actions!(
         AddMarker,
         ToggleBeatRuler,
         Export,
+        SplitStrip,
+        RippleDelete,
+        ReverseStrip,
+        FreezeFrame,
     ]
 );
 

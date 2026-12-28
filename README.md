@@ -28,6 +28,12 @@ Every effect marked maskable gets a `mask` input and a `mix` param. Any
 number, color, point or path parameter can be keyframed (hold, linear, bezier
 easing). Nodes have After Effects style time ranges (trim and slide).
 
+**Editing:** split (S), ripple delete (Shift-Delete) and ripple trim
+(Shift-drag an edge), slip (Alt-drag a bar), roll (Alt-drag an edge),
+speed with reverse, freeze frames and keyframed speed ramps, each one undo
+step, from the app or MCP (`split_strip`, `ripple_delete`, `ripple_trim`,
+`slip_strip`, `roll_cut`, `set_speed`, `reverse_strip`, `freeze_frame`).
+
 **Timeline on the graph:** a strip puts a source on its stack's clock (time
 window, fades); a stack layers strips, `layers.0` in front, on a clock of its
 own. Feed a stack into another stack through a strip and it plays as footage:

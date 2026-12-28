@@ -54,10 +54,24 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
     for strip in ctx.nodes().filter(|n| n.kind == "strip") {
         let (Some(t), Some(media)) = (strip.time, media_of(p, strip)) else { continue };
         let Some(len) = length(ctx, media) else { continue };
-        // Media frame 0 lands on the strip's offset (plus the media's own).
-        let first = t.offset + media.time.map_or(0, |m| m.offset);
-        let ends = first + len;
-        if t.end > ends {
+        // The media frame each strip frame shows (offset, speed and the
+        // media's own offset); outside 0..len there is nothing.
+        let media_offset = media.time.map_or(0, |m| m.offset);
+        let shows = |f: i64| (0..len).contains(&(strip.strip_source_frame(f) - media_offset));
+        let Some(first) = (t.start..t.end).find(|f| shows(*f)) else { continue };
+        if first > t.start {
+            explained(report, media, t.start..first);
+            report.issues.push(ctx.issue(
+                t.start,
+                Some(first - 1),
+                element(strip),
+                "source_not_started",
+                Severity::Warning,
+                format!("the strip starts at frame {} but shows {} only from frame {first}; it shows nothing until then", t.start, element(media)),
+                format!("start the strip at {first}, or slip it (slip_strip) so the media plays from its first frame"),
+            ));
+        }
+        if let Some(ends) = (first..t.end).find(|f| !shows(*f)) {
             explained(report, media, ends - 1..t.end);
             report.issues.push(ctx.issue(
                 ends,
@@ -71,19 +85,7 @@ pub fn check(ctx: &Ctx, report: &mut CheckReport) -> Result<()> {
                     t.end,
                     t.end - ends
                 ),
-                format!("end the strip at {ends} (set_time_range end), or start the media earlier in it (add_layer source_in, or a smaller offset)"),
-            ));
-        }
-        if t.start < first {
-            explained(report, media, t.start..first);
-            report.issues.push(ctx.issue(
-                t.start,
-                Some(first - 1),
-                element(strip),
-                "source_not_started",
-                Severity::Warning,
-                format!("the strip starts at frame {} but {} begins at frame {first}; it shows nothing until then", t.start, element(media)),
-                format!("start the strip at {first}, or set its offset to {} so the media plays from its first frame", t.start),
+                format!("end the strip at {ends} (set_time_range end or ripple_trim), or start the media earlier in it (slip_strip, add_layer source_in)"),
             ));
         }
     }

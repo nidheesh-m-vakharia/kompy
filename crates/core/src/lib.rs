@@ -5,6 +5,7 @@ pub mod anim;
 pub mod audio;
 pub mod color;
 pub mod command;
+pub mod edit;
 pub mod file;
 pub mod model;
 pub mod policy;
