@@ -2,7 +2,7 @@
   "kind": "strip",
   "label": "Strip",
   "category": "Timeline",
-  "doc": "Puts its source on the clock of the stack it feeds. Its time range is the window it shows in (transparent outside it); the range's offset is where the source's frame 0 lands, so a strip holding a stack plays that stack as footage: move the strip (start, end and offset together) or trim it (start or end alone) and the stack's inside timing never changes. Fades are in seconds from the window's ends.",
+  "doc": "Puts its source on the clock of the stack it feeds. Its time range is the window it shows in (transparent outside it); the range's offset is where the source's frame 0 lands, so a strip holding a stack plays that stack as footage: move the strip (start, end and offset together) or trim it (start or end alone) and the stack's inside timing never changes. Fades are in seconds from the window's ends. Speed retimes the source (reverse, slow motion, freeze).",
   "source": "strip",
   "inputs": [
     { "name": "source", "label": "Source" }
@@ -10,7 +10,9 @@
   "params": [
     { "name": "opacity", "label": "Opacity", "type": "float", "min": 0, "max": 1, "default": 1 },
     { "name": "fade_in", "label": "Fade in (s)", "type": "float", "min": 0, "max": 60, "default": 0 },
-    { "name": "fade_out", "label": "Fade out (s)", "type": "float", "min": 0, "max": 60, "default": 0 }
+    { "name": "fade_out", "label": "Fade out (s)", "type": "float", "min": 0, "max": 60, "default": 0 },
+    { "name": "speed", "label": "Speed", "type": "float", "min": -16, "max": 16, "default": 1,
+      "doc": "Playback speed of the source: 1 normal, 0.5 half speed, 2 double, -1 reverse, 0 a freeze frame. The frame shown at the window start stays put. Keyframe it for speed ramps." }
   ],
   "passes": []
 }

@@ -215,7 +215,7 @@ fn track_view(id: String, t: Track, w: f32, z: f32, strip: Option<NodeId>, cx: &
                         let orig = n.time.unwrap_or(range);
                         ws.selection = [node.clone()].into();
                         let key = ws.next_gesture();
-                        ws.drag = Drag::Trim { node: node.clone(), edge, start_x: f32::from(ev.position.x), orig, key, frames_per_px };
+                        ws.drag = Drag::Trim { node: node.clone(), edge: edge.with(&ev.modifiers), start_x: f32::from(ev.position.x), orig, key, frames_per_px, applied: 0 };
                         ws.request_render();
                         cx.notify();
                     }),

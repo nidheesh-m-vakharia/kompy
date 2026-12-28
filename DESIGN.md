@@ -344,7 +344,20 @@ frames (before frame 0, after the last), so a window longer than its media
 goes empty rather than freezing; `check` reports it as `source_ended` or
 `source_not_started`. `add_layer` and `set_time_range` start a new window's
 media at its start (offset = start, minus `source_in`); changing an existing
-range keeps its offset, so moving an edge trims. So a stack fed into another stack through a strip is
+range keeps its offset, so moving an edge trims.
+
+A strip's `speed` param retimes its source (`Node::strip_source_frame`, the
+one mapping the renderer, nested stack clocks and `check` share): the
+window start shows source frame `start - offset`, and the source advances
+by `speed` per frame (0.5 slow, -1 reverse, 0 freeze; keyframed speed is
+summed frame by frame, so ramps hold their place; nearest frame, no
+blending). Editorial operations live in `kompy_core::edit` (split, ripple
+delete and trim, slip, roll, set speed, reverse, freeze). Each reads the
+project and returns a batch of ordinary commands, so it is one undo step
+from the app (S, Shift-Delete, palette; Alt-drag a bar to slip or an edge
+to roll, Shift-drag an edge to ripple-trim) or MCP. Ripples move later
+strips on the same stack and, on a top-level stack, markers and free
+audio clips; keyframes are not moved. So a stack fed into another stack through a strip is
 footage there. Moving that strip (start, end and offset together) or trimming
 it (start or end alone) never changes the inner stack's strips. Grouping is
 a stack inside a stack.

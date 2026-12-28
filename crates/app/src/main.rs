@@ -6,6 +6,7 @@ mod comments;
 mod audio_lanes;
 mod audio_playback;
 mod curves;
+mod edit_ui;
 mod effects_panel;
 mod export_ui;
 mod graph;

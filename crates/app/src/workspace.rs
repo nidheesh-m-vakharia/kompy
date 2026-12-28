@@ -53,8 +53,10 @@ pub enum Drag {
     Playhead,
     ViewerPan { start: Point<Pixels>, pan0: Point<f32> },
     /// A time bar (timeline row, strip or stack card): trim an edge or slide
-    /// the whole range; `frames_per_px` is the bar's clock scale on screen.
-    Trim { node: NodeId, edge: TrimEdge, start_x: f32, orig: kompy_core::TimeRange, key: String, frames_per_px: f32 },
+    /// the whole range, or with modifiers slip, roll or ripple-trim (see
+    /// `TrimEdge::with`); `frames_per_px` is the bar's clock scale on
+    /// screen, `applied` the frames a ripple start-trim has moved so far.
+    Trim { node: NodeId, edge: TrimEdge, start_x: f32, orig: kompy_core::TimeRange, key: String, frames_per_px: f32, applied: i64 },
     /// A stack layer's grip: dragging it up or down changes the layer order.
     Reorder { stack: NodeId, layer: NodeId, start_y: f32, row_h: f32, index0: usize, key: String },
 }
@@ -64,6 +66,28 @@ pub enum TrimEdge {
     Start,
     End,
     Move,
+    /// Alt-drag on the body: the window stays, the source slides inside it.
+    Slip,
+    /// Alt-drag on an edge: move the cut shared with the neighbouring strip.
+    RollStart,
+    RollEnd,
+    /// Shift-drag on an edge: trim and move everything after it.
+    RippleStart,
+    RippleEnd,
+}
+
+impl TrimEdge {
+    /// The gesture a bar drag makes with the held modifiers.
+    pub fn with(self, m: &gpui::Modifiers) -> TrimEdge {
+        match (self, m.alt, m.shift) {
+            (TrimEdge::Move, true, _) => TrimEdge::Slip,
+            (TrimEdge::Start, true, _) => TrimEdge::RollStart,
+            (TrimEdge::End, true, _) => TrimEdge::RollEnd,
+            (TrimEdge::Start, _, true) => TrimEdge::RippleStart,
+            (TrimEdge::End, _, true) => TrimEdge::RippleEnd,
+            (e, ..) => e,
+        }
+    }
 }
 
 /// One editable number: a component of a node param (or a project setting).
@@ -986,6 +1010,10 @@ impl Workspace {
             .on_action(cx.listener(|ws, _: &ConnectViewer, _, cx| ws.view_selected(cx)))
             .on_action(cx.listener(|ws, _: &OpenPalette, window, cx| crate::palette::open(ws, window, cx)))
             .on_action(cx.listener(|ws, _: &ToggleBypass, _, cx| ws.toggle_bypass(cx)))
+            .on_action(cx.listener(|ws, _: &SplitStrip, _, cx| ws.split_at_playhead(cx)))
+            .on_action(cx.listener(|ws, _: &RippleDelete, _, cx| ws.ripple_delete_strip(cx)))
+            .on_action(cx.listener(|ws, _: &ReverseStrip, _, cx| ws.reverse_strip(cx)))
+            .on_action(cx.listener(|ws, _: &FreezeFrame, _, cx| ws.freeze_at_playhead(cx)))
             .on_action(cx.listener(|ws, _: &FirstFrame, _, cx| ws.set_frame(0, cx)))
             .on_action(cx.listener(|ws, _: &LastFrame, _, cx| ws.set_frame(i64::MAX, cx)))
             .on_action(cx.listener(|ws, _: &ViewerFit, _, cx| {
@@ -1069,7 +1097,9 @@ impl Workspace {
         }
         let m = &ev.keystroke.modifiers;
         match ev.keystroke.key.as_str() {
+            "backspace" | "delete" if m.shift => self.ripple_delete_strip(cx),
             "backspace" | "delete" => self.delete_selection(cx),
+            "s" => self.split_at_playhead(cx),
             "space" => {
                 if !ev.is_held {
                     self.space_held = true;
@@ -1177,21 +1207,52 @@ impl Workspace {
                     self.apply(cmd, Some(key), cx);
                 }
             }
-            Drag::Trim { node, edge, start_x, orig, key, frames_per_px } => {
+            Drag::Trim { node, edge, start_x, orig, key, frames_per_px, applied } => {
+                use kompy_core::edit::{self, Edge};
                 let df = ((f32::from(ev.position.x) - *start_x) * *frames_per_px).round() as i64;
                 let mut t = *orig;
-                match edge {
-                    TrimEdge::Start => t.start = (orig.start + df).min(orig.end - 1),
-                    TrimEdge::End => t.end = (orig.end + df).max(orig.start + 1),
-                    TrimEdge::Move => {
-                        t.start += df;
-                        t.end += df;
-                        t.offset += df;
+                let (node, key, edge) = (node.clone(), key.clone(), *edge);
+                // Editorial gestures go through kompy_core::edit (against the
+                // current state, so each move is relative; one undo step via
+                // the gesture key). Moves that cannot apply are skipped.
+                let editorial = match edge {
+                    TrimEdge::RollEnd => Some(edit::roll(&self.project, &node, orig.end + df)),
+                    TrimEdge::RollStart => {
+                        let p = &self.project;
+                        let prev = p.parent_stack(&node).and_then(|stack| {
+                            p.nodes.values().find(|n| n.kind == "strip" && n.id != node && n.time.is_some_and(|nt| Some(nt.end) == p.nodes[&node].time.map(|t| t.start)) && p.parent_stack(&n.id).is_some_and(|s| s.id == stack.id))
+                        });
+                        prev.map(|prev| edit::roll(p, &prev.id, orig.start + df))
                     }
-                }
-                let (node, key) = (node.clone(), key.clone());
-                if t != *orig || df == 0 {
-                    self.apply(Command::SetTimeRange { node, time: Some(t) }, Some(key), cx);
+                    TrimEdge::RippleEnd => Some(edit::ripple_trim(&self.project, &node, Edge::End, orig.end + df)),
+                    TrimEdge::RippleStart => {
+                        let step = df - *applied;
+                        let now = self.project.nodes.get(&node).and_then(|n| n.time).map_or(orig.start, |t| t.start);
+                        *applied = df;
+                        (step != 0).then(|| edit::ripple_trim(&self.project, &node, Edge::Start, now + step))
+                    }
+                    _ => None,
+                };
+                if let Some(result) = editorial {
+                    if let Ok(cmd) = result {
+                        self.apply(cmd, Some(key), cx);
+                    }
+                } else if !matches!(edge, TrimEdge::RollStart | TrimEdge::RippleStart) {
+                    match edge {
+                        TrimEdge::Start => t.start = (orig.start + df).min(orig.end - 1),
+                        TrimEdge::End => t.end = (orig.end + df).max(orig.start + 1),
+                        TrimEdge::Move => {
+                            t.start += df;
+                            t.end += df;
+                            t.offset += df;
+                        }
+                        // The source slides with the pointer.
+                        TrimEdge::Slip => t.offset += df,
+                        _ => {}
+                    }
+                    if t != *orig || df == 0 {
+                        self.apply(Command::SetTimeRange { node, time: Some(t) }, Some(key), cx);
+                    }
                 }
             }
         }

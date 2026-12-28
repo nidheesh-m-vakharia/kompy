@@ -195,6 +195,37 @@ impl Node {
     pub fn visible_at(&self, frame: i64) -> bool {
         self.time.is_none_or(|t| frame >= t.start && frame < t.end)
     }
+
+    /// For a strip: the frame of its source shown at `frame` on its stack's
+    /// clock. At the window start it shows source frame `start - offset`;
+    /// from there the source advances by the `speed` param per frame (1 =
+    /// normal, 0.5 = slow motion, -1 = reverse, 0 = freeze; keyframed speed
+    /// is summed frame by frame, so ramps hold their place). Fractional
+    /// source frames show the frame before (no blending). Expressions on
+    /// speed are not used for timing.
+    pub fn strip_source_frame(&self, frame: i64) -> i64 {
+        let t = self.time.unwrap_or(TimeRange { start: 0, end: i64::MAX, offset: 0 });
+        let at_start = t.start - t.offset;
+        let advance = match self.params.get("speed").map(Param::base) {
+            None => (frame - t.start) as f64,
+            Some(Param::Static(v)) => (frame - t.start) as f64 * v.as_f64().unwrap_or(1.0),
+            Some(p) => {
+                // Ramps: the sum of each frame's speed since the window start.
+                let speed = |k: i64| p.value_at(k as f64).as_f64().unwrap_or(1.0);
+                if frame >= t.start {
+                    (t.start..frame).map(speed).sum()
+                } else {
+                    (frame - t.start) as f64 * speed(t.start)
+                }
+            }
+        };
+        at_start + (advance + 1e-9).floor() as i64
+    }
+
+    /// The strip's speed at `frame` (1 when unset).
+    pub fn strip_speed(&self, frame: i64) -> f64 {
+        self.param_at("speed", frame as f64).and_then(|v| v.as_f64()).unwrap_or(1.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -358,7 +389,7 @@ impl Project {
             Some(p) => self.stack_frame(&p.id, frame)?,
             None => frame,
         };
-        strip.visible_at(parent_frame).then(|| parent_frame - strip.time.map_or(0, |t| t.offset))
+        strip.visible_at(parent_frame).then(|| strip.strip_source_frame(parent_frame))
     }
 
     /// Nodes that read from `id`, as (node, port) pairs.

@@ -920,7 +920,7 @@ fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, stack: Option<NodeId>, c
                         cx.stop_propagation();
                         let key = ws.next_gesture();
                         let frames_per_px = clock_len as f32 / f32::from(ws.ruler_bounds.get().size.width).max(1.0);
-                        ws.drag = Drag::Trim { node: node.clone(), edge, start_x: f32::from(ev.position.x), orig: range, key, frames_per_px };
+                        ws.drag = Drag::Trim { node: node.clone(), edge: edge.with(&ev.modifiers), start_x: f32::from(ev.position.x), orig: range, key, frames_per_px, applied: 0 };
                     }),
                 )
         };
@@ -981,7 +981,7 @@ fn layer_rows(ws: &mut Workspace, dur: i64, frame: i64, stack: Option<NodeId>, c
                                         ws.selection = [bar_id.clone()].into();
                                         let key = ws.next_gesture();
                                         let frames_per_px = clock_len as f32 / f32::from(ws.ruler_bounds.get().size.width).max(1.0);
-                                        ws.drag = Drag::Trim { node: bar_id.clone(), edge: TrimEdge::Move, start_x: f32::from(ev.position.x), orig: range, key, frames_per_px };
+                                        ws.drag = Drag::Trim { node: bar_id.clone(), edge: TrimEdge::Move.with(&ev.modifiers), start_x: f32::from(ev.position.x), orig: range, key, frames_per_px, applied: 0 };
                                         ws.request_render();
                                         cx.notify();
                                     }),
